@@ -5,7 +5,7 @@ from functools import partial
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import ValidationError
 from pydantic_settings import SettingsError
 from sqlalchemy.exc import InterfaceError, OperationalError
@@ -46,6 +46,7 @@ async def run(settings: Settings) -> None:
             api_key=settings.openai_api_key.get_secret_value(),
             timeout=settings.openai_timeout_seconds,
             max_retries=0,
+            http_client=DefaultAsyncHttpxClient(proxy=settings.openai_proxy_url or None),
         ) as client:
             dispatcher = Dispatcher(storage=MemoryStorage())
             dispatcher.include_router(build_router(DraftService(repository), settings.telegram_editor_ids))

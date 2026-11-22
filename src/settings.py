@@ -36,6 +36,7 @@ class Settings(DatabaseSettings):
     telegram_bot_token: SecretStr
     telegram_editor_ids: frozenset[int] = Field(min_length=1)
     openai_api_key: SecretStr
+    openai_proxy_url: str | None = None
     openai_model: str = Field(default="gpt-6-luna", min_length=1)
     openai_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
 
