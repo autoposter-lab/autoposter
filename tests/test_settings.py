@@ -35,3 +35,22 @@ def test_settings_read_separate_proxy_urls(tmp_path, monkeypatch):
 
     assert settings.openai_proxy_url == "http://localhost:7890"
     assert settings.telegram_proxy_url == "http://localhost:7891"
+
+
+def test_shared_context_budget_accepts_previous_variable_name(tmp_path, monkeypatch):
+    values = {
+        "TELEGRAM_BOT_TOKEN": "123456:TEST_TOKEN",
+        "TELEGRAM_EDITOR_IDS": "[123456]",
+        "OPENAI_API_KEY": "test-key",
+        "DATABASE_URL": "postgresql+psycopg://test:test@localhost/example",
+        "OPENAI_GROUNDED_CONTEXT_TOKENS": "32000",
+    }
+    for key in (*values, "OPENAI_CONTEXT_TOKENS"):
+        monkeypatch.delenv(key, raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
+
+    assert Settings(_env_file=env_file).openai_context_tokens == 32000
+    monkeypatch.setenv("OPENAI_CONTEXT_TOKENS", "64000")
+    assert Settings(_env_file=env_file).openai_context_tokens == 64000

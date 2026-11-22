@@ -15,6 +15,7 @@ from src.application.models import (
     has_valid_length,
     normalize_draft,
 )
+from src.application.series_models import SeriesContext
 
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,11 @@ class DraftRepository(Protocol):
 
 class DraftGenerator(Protocol):
     async def generate(
-        self, request: DraftRequest, *, previous_text: str | None = None
+        self,
+        request: DraftRequest,
+        *,
+        previous_text: str | None = None,
+        series: SeriesContext | None = None,
     ) -> GenerationResult: ...
 
 
@@ -67,6 +72,7 @@ class DraftWorker:
         prompt_version: str,
         model_name: str,
         grounding: GroundingGenerator | None = None,
+        series_prompt_version: str | None = None,
     ) -> None:
         self.repository = repository
         self.generator = generator
@@ -74,6 +80,7 @@ class DraftWorker:
         self.prompt_version = prompt_version
         self.model_name = model_name
         self.grounding = grounding
+        self.series_prompt_version = series_prompt_version or prompt_version
 
     async def run(self) -> None:
         while True:
@@ -102,7 +109,7 @@ class DraftWorker:
             if self.grounding is None:
                 return await self.repository.fail(job, "Проверка по материалам недоступна.")
             try:
-                text, rounds = await generate_grounded(job.request, self.grounding)
+                text, rounds = await generate_grounded(job.request, self.grounding, series=job.series_context)
             except GroundingFailure as error:
                 return await self.repository.fail(job, str(error), grounding=error.rounds)
             return await self.repository.complete(job, text, grounding=rounds)
@@ -131,7 +138,11 @@ class DraftWorker:
         result = None
         outcome = "error"
         try:
-            if previous_text is None:
+            if job.series_context is not None:
+                result = await self.generator.generate(
+                    job.request, previous_text=previous_text, series=job.series_context,
+                )
+            elif previous_text is None:
                 result = await self.generator.generate(job.request)
             else:
                 result = await self.generator.generate(job.request, previous_text=previous_text)
@@ -155,7 +166,7 @@ class DraftWorker:
                 job.id,
                 job.attempt,
                 previous_text is not None,
-                self.prompt_version,
+                self.series_prompt_version if job.series_context is not None else self.prompt_version,
                 job.request.language,
                 job.request.min_chars,
                 job.request.max_chars,

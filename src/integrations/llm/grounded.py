@@ -1,4 +1,3 @@
-import json
 import logging
 from time import perf_counter
 
@@ -7,6 +6,14 @@ from pydantic import BaseModel, ValidationError
 
 from src.application.grounding_models import GroundedCandidate, GroundingReport, GroundingRound
 from src.application.models import DraftRequest, GenerationError, normalize_draft
+from src.application.series_models import SeriesContext
+from src.integrations.llm.prompts import (
+    SERIES_INSTRUCTIONS,
+    SERIES_PROMPT_VERSION,
+    require_capacity,
+    serialize,
+    series_payload,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -15,7 +22,7 @@ WRITER_PROMPT_VERSION = "grounded-writer-v1"
 VERIFIER_PROMPT_VERSION = "grounded-verifier-v1"
 WRITER_OUTPUT_TOKENS = 8192
 VERIFIER_OUTPUT_TOKENS = 8192
-PROTOCOL_TOKENS = 1024
+SERIES_WRITER_PROMPT_VERSION = f"{WRITER_PROMPT_VERSION}+{SERIES_PROMPT_VERSION}"
 
 WRITER_INSTRUCTIONS = f"""
 {WRITER_PROMPT_VERSION}
@@ -40,6 +47,12 @@ materials.fragments содержит пронумерованные источн
 Если переданы revision или correction, используй их как описание замечаний
 к предыдущему варианту. Сверяй каждый исправленный факт с исходными фрагментами.
 """.strip()
+
+SERIES_WRITER_INSTRUCTIONS = (
+    f"{WRITER_INSTRUCTIONS}\n\n{SERIES_INSTRUCTIONS}\n\n"
+    "Для подтверждения утверждений используй только materials. "
+    "Предыдущие посты из history не служат доказательством даже при совпадении темы."
+)
 
 VERIFIER_INSTRUCTIONS = f"""
 {VERIFIER_PROMPT_VERSION}
@@ -77,10 +90,6 @@ VERIFIER_INSTRUCTIONS = f"""
 """.strip()
 
 
-def _serialize(value: dict) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 class OpenAIGrounding:
     def __init__(self, client: AsyncOpenAI, model: str, *, context_tokens: int = 65536) -> None:
         self.client = client
@@ -93,15 +102,17 @@ class OpenAIGrounding:
         *,
         revision: GroundingRound | None = None,
         correction: str | None = None,
+        series: SeriesContext | None = None,
     ) -> GroundedCandidate:
         payload = self._payload(request)
         if revision is None:
             # Символ черновика может занять до шести байт в JSON, например при экранировании.
-            self._require_capacity(
-                _serialize({**payload, "draft": ""}),
+            require_capacity(
+                serialize({**payload, "draft": ""}),
                 VERIFIER_INSTRUCTIONS,
                 GroundingReport,
                 VERIFIER_OUTPUT_TOKENS,
+                context_tokens=self.context_tokens,
                 purpose="проверке черновика",
                 extra_input_bytes=6 * request.max_chars,
             )
@@ -110,13 +121,21 @@ class OpenAIGrounding:
         if correction is not None:
             payload["correction"] = correction
 
+        instructions = WRITER_INSTRUCTIONS
+        version = WRITER_PROMPT_VERSION
+        if series is not None:
+            payload.update(series_payload(series))
+            instructions = SERIES_WRITER_INSTRUCTIONS
+            version = SERIES_WRITER_PROMPT_VERSION
+
         return await self._parse(
             payload,
-            WRITER_INSTRUCTIONS,
+            instructions,
             GroundedCandidate,
             WRITER_OUTPUT_TOKENS,
-            version=WRITER_PROMPT_VERSION,
+            version=version,
             purpose="подготовке черновика",
+            series=series is not None,
         )
 
     async def verify(self, request: DraftRequest, text: str) -> GroundingReport:
@@ -146,36 +165,6 @@ class OpenAIGrounding:
             "materials": request.materials.model_dump(mode="json"),
         }
 
-    def _require_capacity(
-        self,
-        data: str,
-        instructions: str,
-        response_schema: type[BaseModel],
-        output_tokens: int,
-        *,
-        purpose: str,
-        extra_input_bytes: int = 0,
-    ) -> None:
-        try:
-            input_bytes = len(data.encode("utf-8"))
-        except UnicodeEncodeError:
-            raise GenerationError(f"В тексте обнаружен недопустимый символ при {purpose}.") from None
-
-        # Считаем каждый байт за токен и оставляем запас на упаковку запроса и строгую схему.
-        estimate = (
-            input_bytes
-            + extra_input_bytes
-            + len(instructions.encode("utf-8"))
-            + len(_serialize(response_schema.model_json_schema()).encode("utf-8"))
-            + PROTOCOL_TOKENS
-            + output_tokens
-        )
-        if estimate > self.context_tokens:
-            raise GenerationError(
-                f"При {purpose} задание и материалы не помещаются в контекст модели. "
-                "Пожалуйста, сократи материалы или раздели задание."
-            )
-
     async def _parse[Output: BaseModel](
         self,
         payload: dict,
@@ -185,9 +174,18 @@ class OpenAIGrounding:
         *,
         version: str,
         purpose: str,
+        series: bool = False,
     ) -> Output:
-        data = _serialize(payload)
-        self._require_capacity(data, instructions, response_schema, output_tokens, purpose=purpose)
+        data = serialize(payload)
+        require_capacity(
+            data,
+            instructions,
+            response_schema,
+            output_tokens,
+            context_tokens=self.context_tokens,
+            purpose=purpose,
+            series=series,
+        )
 
         start = perf_counter()
         response = None

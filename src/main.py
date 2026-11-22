@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from src.application.drafts import DraftService, DraftWorker
 from src.bot.telegram import build_router, notify_result
 from src.integrations.llm.grounded import OpenAIGrounding
-from src.integrations.llm.openai import PROMPT_VERSION, OpenAIDraftGenerator
+from src.integrations.llm.openai import PROMPT_VERSION, SERIES_PROMPT_VERSION, OpenAIDraftGenerator
 from src.repository.postgres import PostgresDraftRepository
 from src.settings import Settings
 
@@ -54,17 +54,22 @@ async def run(settings: Settings) -> None:
             http_client=DefaultAsyncHttpxClient(proxy=settings.openai_proxy_url or None),
         ) as client:
             dispatcher = Dispatcher(storage=MemoryStorage())
-            dispatcher.include_router(build_router(DraftService(repository), settings.telegram_editor_ids))
+            dispatcher.include_router(build_router(
+                DraftService(repository), settings.telegram_editor_ids, series_service=repository,
+            ))
 
-            generator = OpenAIDraftGenerator(client, settings.openai_model)
+            generator = OpenAIDraftGenerator(
+                client, settings.openai_model, context_tokens=settings.openai_context_tokens,
+            )
             worker = DraftWorker(
                 repository,
                 generator,
                 partial(notify_result, bot),
                 prompt_version=PROMPT_VERSION,
                 model_name=settings.openai_model,
+                series_prompt_version=SERIES_PROMPT_VERSION,
                 grounding=OpenAIGrounding(
-                    client, settings.openai_model, context_tokens=settings.openai_grounded_context_tokens,
+                    client, settings.openai_model, context_tokens=settings.openai_context_tokens,
                 ),
             )
 

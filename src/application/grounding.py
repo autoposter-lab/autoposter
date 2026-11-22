@@ -8,6 +8,7 @@ from src.application.grounding_models import (
     MaterialSet,
 )
 from src.application.models import DraftRequest, GenerationError, has_valid_length, normalize_draft
+from src.application.series_models import SeriesContext
 
 
 class GroundingGenerator(Protocol):
@@ -17,6 +18,7 @@ class GroundingGenerator(Protocol):
         *,
         revision: GroundingRound | None = None,
         correction: str | None = None,
+        series: SeriesContext | None = None,
     ) -> GroundedCandidate: ...
 
     async def verify(self, request: DraftRequest, text: str) -> GroundingReport: ...
@@ -29,7 +31,7 @@ class GroundingFailure(GenerationError):
 
 
 async def generate_grounded(
-    request: DraftRequest, generator: GroundingGenerator
+    request: DraftRequest, generator: GroundingGenerator, *, series: SeriesContext | None = None
 ) -> tuple[str, tuple[GroundingRound, ...]]:
     materials = request.materials
     if materials is None:
@@ -37,11 +39,12 @@ async def generate_grounded(
 
     rounds: list[GroundingRound] = []
     correction = None
+    series_input = {"series": series} if series is not None else {}
     try:
         # При необходимости даём одну правку, результат которой проверяем заново.
         for _ in range(2):
             candidate = await generator.write(
-                request, revision=rounds[-1] if rounds else None, correction=correction,
+                request, revision=rounds[-1] if rounds else None, correction=correction, **series_input,
             )
             rounds.append(GroundingRound(candidate=candidate))
 

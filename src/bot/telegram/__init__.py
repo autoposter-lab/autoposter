@@ -1,5 +1,4 @@
 import logging
-import re
 from contextlib import suppress
 from uuid import UUID, uuid4
 
@@ -14,40 +13,38 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    LinkPreviewOptions,
     Message,
 )
 
 from src.application.drafts import DraftService
 from src.application.grounding_models import MaterialSet
-from src.application.models import MAX_TELEGRAM_CHARS, DraftJob, DraftRequest, JobStatus, RequestConflict
+from src.application.models import DraftJob, DraftRequest, JobStatus, RequestConflict
+from src.application.series import SeriesService
+
+from .common import (
+    ACTIVE_FORM,
+    RANGE_PROMPT,
+    RETRYABLE_STATUSES,
+    STATUS_TEXT,
+    TEMPORARY_ERROR,
+    parse_length,
+    send_chunks,
+    shorten,
+    show_grounding_report,
+)
 
 from .grounding import (
     FACTS_PROMPT,
     FRAGMENTS_PROMPT,
-    chunks,
     format_materials,
-    format_report,
     parse_fact,
     parse_fragment,
 )
+from .series import notify_series_result, register_series_handlers
 
 
 logger = logging.getLogger(__name__)
 
-STATUS_TEXT = {
-    JobStatus.QUEUED: "В очереди на генерацию.",
-    JobStatus.RUNNING: "Черновик готовится.",
-    JobStatus.READY: "Готово.",
-    JobStatus.FAILED: "Не удалось подготовить черновик.",
-    JobStatus.INTERRUPTED: "Генерация прервалась. Её можно запустить снова.",
-}
-RETRYABLE_STATUSES = {JobStatus.FAILED, JobStatus.INTERRUPTED}
-RANGE_PROMPT = (
-    "Укажи минимальный и максимальный объём в символах с пробелами. Например, 100-200. "
-    f"Допустимы значения от 1 до {MAX_TELEGRAM_CHARS} включительно."
-)
-TEMPORARY_ERROR = "Сейчас не удалось выполнить действие. Попробуй ещё раз."
 MISSING_DRAFT = "Задание не найдено. Актуальный список можно открыть командой /drafts."
 
 
@@ -81,10 +78,6 @@ class ReviseMaterials(CallbackData, prefix="revise"):
     request_id: UUID
 
 
-def _shorten(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 1] + "…"
-
-
 def _retry_button(job: DraftJob) -> InlineKeyboardButton:
     return InlineKeyboardButton(
         text="Повторить", callback_data=RetryDraft(request_id=job.id, attempt=job.attempt).pack()
@@ -105,16 +98,6 @@ def _job_keyboard(job: DraftJob) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
-async def _send_chunks(
-    bot: Bot, editor_id: int, text: str, keyboard: InlineKeyboardMarkup | None = None,
-) -> None:
-    for position, chunk in enumerate(chunks(text)):
-        await bot.send_message(
-            editor_id, chunk, reply_markup=keyboard if position == 0 else None, parse_mode=None,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-        )
-
-
 async def _show_job(bot: Bot, editor_id: int, job: DraftJob) -> None:
     keyboard = _job_keyboard(job)
     if job.status == JobStatus.READY and job.text is not None:
@@ -124,23 +107,14 @@ async def _show_job(bot: Bot, editor_id: int, job: DraftJob) -> None:
         if job.request.materials is None:
             await bot.send_message(editor_id, job.text, parse_mode=None)
         else:
-            await _send_chunks(bot, editor_id, job.text)
+            await send_chunks(bot, editor_id, job.text)
     else:
         status = STATUS_TEXT[job.status]
         if job.error:
             status = f"{status}\n{job.error}"
-        await _send_chunks(bot, editor_id, status, keyboard)
+        await send_chunks(bot, editor_id, status, keyboard)
 
-    materials = job.request.materials
-    if materials is not None and job.status in {JobStatus.READY, JobStatus.FAILED}:
-        report = next(
-            (round_.report for round_ in reversed(job.grounding) if round_.validated and round_.report is not None),
-            None,
-        )
-        if report is None:
-            await bot.send_message(editor_id, "Проверенный отчёт недоступен.", parse_mode=None)
-        else:
-            await _send_chunks(bot, editor_id, format_report(report, materials))
+    await show_grounding_report(bot, editor_id, job)
 
 
 def _make_request(data: dict) -> DraftRequest:
@@ -154,8 +128,8 @@ def _make_request(data: dict) -> DraftRequest:
 
 
 async def _show_confirmation(message: Message, state: FSMContext, data: dict, request: DraftRequest) -> None:
-    topic = _shorten(request.topic, 500)
-    audience = _shorten(request.audience, 500)
+    topic = shorten(request.topic, 500)
+    audience = shorten(request.audience, 500)
     summary = (
         f"Проверь задание\n\nТема\n{topic}\n\nАудитория\n{audience}\n\n"
         f"Объём от {request.min_chars} до {request.max_chars} символов с пробелами. Язык русский."
@@ -174,10 +148,15 @@ async def _show_confirmation(message: Message, state: FSMContext, data: dict, re
 
 
 async def notify_result(bot: Bot, job: DraftJob) -> None:
+    if job.series_id is not None and job.series_number is not None:
+        await notify_series_result(bot, job, job.series_id, job.series_number)
+        return
     await _show_job(bot, job.editor_id, job)
 
 
-def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
+def build_router(
+    service: DraftService, editor_ids: frozenset[int], *, series_service: SeriesService | None = None,
+) -> Router:
     router = Router(name="drafts")
 
     async def editor_message(message: Message) -> bool:
@@ -199,11 +178,16 @@ def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
 
     @router.message(Command("start", "help"))
     async def show_help(message: Message) -> None:
+        series_help = (
+            "\n\n/newseries создаст план серии из десяти постов. /series покажет сохранённые серии."
+            if series_service is not None else ""
+        )
         await message.answer(
             "Чтобы подготовить черновик поста, отправь /newpost. "
             "Бот спросит тему, аудиторию и объём и покажет задание перед запуском.\n\n"
             "/grounded запустит режим «По материалам» с проверкой черновика по исходным фрагментам.\n\n"
-            "/drafts покажет сохранённые задания и черновики. /cancel отменит заполнение формы.",
+            "/drafts покажет сохранённые задания и черновики. /cancel отменит заполнение формы."
+            + series_help,
             parse_mode=None,
         )
 
@@ -220,7 +204,10 @@ def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
             return
         data = await state.get_data()
         await state.clear()
-        command = "/grounded" if data.get("grounded") else "/newpost"
+        if "series_id" in data:
+            command = "/series" if "materials_attempt" in data else "/newseries"
+        else:
+            command = "/grounded" if data.get("grounded") else "/newpost"
         await message.answer(f"Заполнение отменено. Чтобы начать снова, отправь {command}.", parse_mode=None)
 
     @router.message(Command("drafts"))
@@ -241,18 +228,22 @@ def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
         lines = ["Последние задания"]
         rows = []
         for position, job in enumerate(jobs, start=1):
-            topic = _shorten(" ".join(job.request.topic.split()), 60)
+            topic = shorten(" ".join(job.request.topic.split()), 60)
             number = f" №{job.draft_number}" if job.draft_number is not None else ""
-            lines.append(f"{position}. {topic}{number}\n{STATUS_TEXT[job.status]}")
+            status = STATUS_TEXT[job.status] if job.series_id is None else f"Позиция №{job.series_number} в /series."
+            lines.append(f"{position}. {topic}{number}\n{status}")
             row = [InlineKeyboardButton(
                 text=f"Открыть {position}", callback_data=OpenDraft(request_id=job.id).pack()
             )]
-            if job.status in RETRYABLE_STATUSES:
+            if job.series_id is None and job.status in RETRYABLE_STATUSES:
                 row.append(_retry_button(job))
             rows.append(row)
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
         await message.answer("\n\n".join(lines), reply_markup=keyboard, parse_mode=None)
+
+    if series_service is not None:
+        register_series_handlers(router, series_service)
 
     @router.message(StateFilter(DraftForm.topic))
     async def enter_topic(message: Message, state: FSMContext) -> None:
@@ -282,14 +273,10 @@ def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
 
     @router.message(StateFilter(DraftForm.length))
     async def enter_length(message: Message, state: FSMContext) -> None:
-        length = re.fullmatch(r"\s*([0-9]{1,4})\s*[-–—]\s*([0-9]{1,4})\s*", message.text or "")
-        if length is None:
-            await message.answer(RANGE_PROMPT, parse_mode=None)
-            return
-
         data = await state.get_data()
         try:
-            request = DraftRequest(data["topic"], data["audience"], int(length[1]), int(length[2]))
+            min_chars, max_chars = parse_length(message.text or "")
+            request = DraftRequest(data["topic"], data["audience"], min_chars, max_chars)
         except ValueError:
             await message.answer(RANGE_PROMPT, parse_mode=None)
             return
@@ -409,6 +396,7 @@ def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
             if (
                 isinstance(callback_data, RetryDraft)
                 and job is not None
+                and job.series_id is None
                 and job.status in RETRYABLE_STATUSES
                 and callback_data.attempt == job.attempt
             ):
@@ -421,13 +409,21 @@ def build_router(service: DraftService, editor_ids: frozenset[int]) -> Router:
         if job is None:
             await bot.send_message(editor_id, MISSING_DRAFT, parse_mode=None)
             return
+        if job.series_id is not None:
+            await bot.send_message(
+                editor_id, "Эта позиция входит в серию. Открой её командой /series.", parse_mode=None,
+            )
+            return
         if isinstance(callback_data, (ViewMaterials, ReviseMaterials)):
             materials = job.request.materials
             if materials is None:
                 await bot.send_message(editor_id, "Это задание было создано без исходных материалов.", parse_mode=None)
             elif isinstance(callback_data, ViewMaterials):
-                await _send_chunks(bot, editor_id, format_materials(materials))
+                await send_chunks(bot, editor_id, format_materials(materials))
             else:
+                if await state.get_state() is not None:
+                    await bot.send_message(editor_id, ACTIVE_FORM, parse_mode=None)
+                    return
                 await state.set_data({
                     "request_id": str(uuid4()),
                     "grounded": True,

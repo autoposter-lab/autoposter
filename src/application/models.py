@@ -1,8 +1,14 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from src.application.grounding_models import GroundingRound, MaterialSet
+
+if TYPE_CHECKING:
+    from src.application.series_models import SeriesContext
 
 
 MAX_TELEGRAM_CHARS = 4096
@@ -50,6 +56,9 @@ class DraftJob:
     text: str | None = None
     error: str | None = None
     grounding: tuple[GroundingRound, ...] = ()
+    series_id: UUID | None = None
+    series_number: int | None = None
+    series_context: SeriesContext | None = None
 
 
 @dataclass(frozen=True)

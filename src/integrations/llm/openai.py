@@ -5,9 +5,18 @@ from openai import APIError, APITimeoutError, AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
 from src.application.models import DraftRequest, GenerationError, GenerationResult
+from src.application.series_models import SeriesContext
+from src.integrations.llm.prompts import (
+    SERIES_INSTRUCTIONS,
+    SERIES_PROMPT_VERSION as SERIES_PROMPT_VERSION,
+    require_capacity,
+    serialize,
+    series_payload,
+)
 
 
 PROMPT_VERSION = "draft-v1"
+SERIES_OUTPUT_TOKENS = 8192
 DRAFT_INSTRUCTIONS = """
 Подготовь черновик поста для Telegram по теме из поля topic. Пиши для аудитории
 из поля audience на языке из поля language (ru означает русский). Учитывай,
@@ -22,6 +31,7 @@ DRAFT_INSTRUCTIONS = """
 Если есть поле previous_text, переработай этот черновик, чтобы он уложился
 в тот же диапазон длины. Сохрани тему, пользу для аудитории и язык задания.
 """.strip()
+SERIES_DRAFT_INSTRUCTIONS = f"{DRAFT_INSTRUCTIONS}\n\n{SERIES_INSTRUCTIONS}"
 
 
 class DraftOutput(BaseModel):
@@ -29,25 +39,49 @@ class DraftOutput(BaseModel):
 
 
 class OpenAIDraftGenerator:
-    def __init__(self, client: AsyncOpenAI, model: str) -> None:
+    def __init__(self, client: AsyncOpenAI, model: str, *, context_tokens: int = 65536) -> None:
         self.client = client
         self.model = model
+        self.context_tokens = context_tokens
 
     async def generate(
-        self, request: DraftRequest, *, previous_text: str | None = None
+        self,
+        request: DraftRequest,
+        *,
+        previous_text: str | None = None,
+        series: SeriesContext | None = None,
     ) -> GenerationResult:
         task = asdict(request)
         task.pop("materials")
         if previous_text is not None:
             task["previous_text"] = previous_text
 
+        if series is None:
+            data = json.dumps(task, ensure_ascii=False)
+            instructions = DRAFT_INSTRUCTIONS
+            output_options = {}
+        else:
+            data = serialize({"task": task, **series_payload(series)})
+            instructions = SERIES_DRAFT_INSTRUCTIONS
+            output_options = {"max_output_tokens": SERIES_OUTPUT_TOKENS}
+            require_capacity(
+                data,
+                instructions,
+                DraftOutput,
+                SERIES_OUTPUT_TOKENS,
+                context_tokens=self.context_tokens,
+                purpose="подготовке черновика серии",
+                series=True,
+            )
+
         try:
             response = await self.client.responses.parse(
                 model=self.model,
-                instructions=DRAFT_INSTRUCTIONS,
-                input=json.dumps(task, ensure_ascii=False),
+                instructions=instructions,
+                input=data,
                 text_format=DraftOutput,
                 store=False,
+                **output_options,
             )
         except APITimeoutError:
             raise GenerationError("Истекло время ожидания ответа модели.") from None

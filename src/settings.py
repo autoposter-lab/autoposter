@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -40,7 +40,11 @@ class Settings(DatabaseSettings):
     openai_proxy_url: str | None = None
     openai_model: str = Field(default="gpt-6-luna", min_length=1)
     openai_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
-    openai_grounded_context_tokens: int = Field(default=65_536, gt=0)
+    openai_context_tokens: int = Field(
+        default=65_536,
+        gt=0,
+        validation_alias=AliasChoices("OPENAI_CONTEXT_TOKENS", "OPENAI_GROUNDED_CONTEXT_TOKENS"),
+    )
 
     @field_validator("telegram_bot_token", "openai_api_key")
     @classmethod
