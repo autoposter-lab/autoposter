@@ -34,6 +34,7 @@ class DatabaseSettings(BaseSettings):
 
 class Settings(DatabaseSettings):
     telegram_bot_token: SecretStr
+    telegram_proxy_url: str | None = None
     telegram_editor_ids: frozenset[int] = Field(min_length=1)
     openai_api_key: SecretStr
     openai_proxy_url: str | None = None

@@ -16,10 +16,11 @@ def test_database_settings_read_dotenv_without_other_credentials(tmp_path, monke
     assert settings.database_url.password == "test"
 
 
-def test_settings_read_openai_proxy_url(tmp_path, monkeypatch):
+def test_settings_read_separate_proxy_urls(tmp_path, monkeypatch):
     values = {
         "TELEGRAM_BOT_TOKEN": "123456:TEST_TOKEN",
         "TELEGRAM_EDITOR_IDS": "[123456]",
+        "TELEGRAM_PROXY_URL": "http://localhost:7891",
         "OPENAI_API_KEY": "test-key",
         "DATABASE_URL": "postgresql+psycopg://test:test@localhost/example",
         "OPENAI_PROXY_URL": "http://localhost:7890",
@@ -30,4 +31,7 @@ def test_settings_read_openai_proxy_url(tmp_path, monkeypatch):
     env_file = tmp_path / ".env"
     env_file.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
 
-    assert Settings(_env_file=env_file).openai_proxy_url == "http://localhost:7890"
+    settings = Settings(_env_file=env_file)
+
+    assert settings.openai_proxy_url == "http://localhost:7890"
+    assert settings.telegram_proxy_url == "http://localhost:7891"

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Подготовка публикаций для блога"
 requires-python = ">=3.13"
 dependencies = [
-    "aiogram>=3.24,<4",
+    "aiogram[proxy]>=3.24,<4",
     "alembic>=1.17,<2",
     "openai>=2.0,<3",
     "psycopg[binary]>=3.2,<4",

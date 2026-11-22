@@ -4,6 +4,7 @@ from contextlib import suppress
 from functools import partial
 
 from aiogram import Bot, Dispatcher
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import ValidationError
@@ -41,7 +42,10 @@ async def run(settings: Settings) -> None:
     )
     try:
         repository = PostgresDraftRepository(engine)
-        bot = Bot(token=settings.telegram_bot_token.get_secret_value())
+        bot = Bot(
+            token=settings.telegram_bot_token.get_secret_value(),
+            session=AiohttpSession(proxy=settings.telegram_proxy_url or None),
+        )
         async with bot, AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             timeout=settings.openai_timeout_seconds,
