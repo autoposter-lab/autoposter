@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
+from src.application.grounding_models import GroundingRound, MaterialSet
+
 
 MAX_TELEGRAM_CHARS = 4096
 
@@ -13,6 +15,7 @@ class DraftRequest:
     min_chars: int
     max_chars: int
     language: str = "ru"
+    materials: MaterialSet | None = None
 
     def __post_init__(self) -> None:
         topic = self.topic.strip()
@@ -46,6 +49,7 @@ class DraftJob:
     draft_number: int | None = None
     text: str | None = None
     error: str | None = None
+    grounding: tuple[GroundingRound, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -62,3 +66,12 @@ class GenerationError(Exception):
 
 class RequestConflict(Exception):
     """С этим идентификатором уже сохранено другое задание."""
+
+
+def normalize_draft(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def has_valid_length(text: str, request: DraftRequest) -> bool:
+    length = len(text)
+    return request.min_chars <= length <= request.max_chars and length <= MAX_TELEGRAM_CHARS

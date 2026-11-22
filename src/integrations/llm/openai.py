@@ -37,6 +37,7 @@ class OpenAIDraftGenerator:
         self, request: DraftRequest, *, previous_text: str | None = None
     ) -> GenerationResult:
         task = asdict(request)
+        task.pop("materials")
         if previous_text is not None:
             task["previous_text"] = previous_text
 

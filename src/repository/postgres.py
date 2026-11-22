@@ -22,9 +22,10 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from src.application.grounding_models import GroundingRound, MaterialSet
 from src.application.models import DraftJob, DraftRequest, JobStatus, RequestConflict
 
 
@@ -40,6 +41,7 @@ draft_requests = Table(
     Column("language", Text, nullable=False),
     Column("min_chars", Integer, nullable=False),
     Column("max_chars", Integer, nullable=False),
+    Column("materials", JSONB(none_as_null=True)),
     Column("current_attempt", Integer, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
@@ -60,6 +62,7 @@ draft_attempts = Table(
     Column("attempt", Integer, primary_key=True),
     Column("status", Text, nullable=False),
     Column("error", Text),
+    Column("grounding", JSONB(none_as_null=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("attempt >= 1", name="ck_draft_attempts_number"),
     CheckConstraint(
@@ -105,9 +108,11 @@ current_jobs = (
         draft_requests.c.min_chars,
         draft_requests.c.max_chars,
         draft_requests.c.language,
+        draft_requests.c.materials,
         draft_attempts.c.attempt,
         draft_attempts.c.status,
         draft_attempts.c.error,
+        draft_attempts.c.grounding,
         drafts.c.number.label("draft_number"),
         draft_versions.c.body,
     )
@@ -118,6 +123,7 @@ current_jobs = (
 
 
 def _to_job(row: RowMapping) -> DraftJob:
+    materials = row["materials"]
     return DraftJob(
         id=row["id"],
         editor_id=row["editor_id"],
@@ -127,12 +133,14 @@ def _to_job(row: RowMapping) -> DraftJob:
             min_chars=row["min_chars"],
             max_chars=row["max_chars"],
             language=row["language"],
+            materials=MaterialSet.model_validate(materials) if materials is not None else None,
         ),
         attempt=row["attempt"],
         status=JobStatus(row["status"]),
         draft_number=row["draft_number"],
         text=row["body"],
         error=row["error"],
+        grounding=tuple(GroundingRound.model_validate(item) for item in (row["grounding"] or ())),
     )
 
 
@@ -141,6 +149,7 @@ class PostgresDraftRepository:
         self.engine = engine
 
     async def submit(self, request_id: UUID, editor_id: int, request: DraftRequest) -> DraftJob:
+        materials = request.materials.model_dump(mode="json") if request.materials is not None else None
         statement = (
             pg_insert(draft_requests)
             .values(
@@ -151,6 +160,7 @@ class PostgresDraftRepository:
                 language=request.language,
                 min_chars=request.min_chars,
                 max_chars=request.max_chars,
+                materials=materials,
                 current_attempt=1,
             )
             .on_conflict_do_nothing(index_elements=[draft_requests.c.id])
@@ -231,9 +241,11 @@ class PostgresDraftRepository:
             )
             return await self._get(connection, row.editor_id, row.request_id)
 
-    async def complete(self, job: DraftJob, text: str) -> DraftJob | None:
+    async def complete(
+        self, job: DraftJob, text: str, *, grounding: tuple[GroundingRound, ...] = ()
+    ) -> DraftJob | None:
         async with self.engine.begin() as connection:
-            if not await self._finish_attempt(connection, job, JobStatus.READY):
+            if not await self._finish_attempt(connection, job, JobStatus.READY, grounding=grounding):
                 return None
 
             await connection.execute(insert(drafts).values(request_id=job.id))
@@ -244,9 +256,11 @@ class PostgresDraftRepository:
             )
             return await self._get(connection, job.editor_id, job.id)
 
-    async def fail(self, job: DraftJob, reason: str) -> DraftJob | None:
+    async def fail(
+        self, job: DraftJob, reason: str, *, grounding: tuple[GroundingRound, ...] = ()
+    ) -> DraftJob | None:
         async with self.engine.begin() as connection:
-            if not await self._finish_attempt(connection, job, JobStatus.FAILED, reason):
+            if not await self._finish_attempt(connection, job, JobStatus.FAILED, reason, grounding=grounding):
                 return None
             return await self._get(connection, job.editor_id, job.id)
 
@@ -266,6 +280,8 @@ class PostgresDraftRepository:
         job: DraftJob,
         status: JobStatus,
         error: str | None = None,
+        *,
+        grounding: tuple[GroundingRound, ...],
     ) -> bool:
         statement = (
             update(draft_attempts)
@@ -276,7 +292,11 @@ class PostgresDraftRepository:
                 current_attempt,
                 draft_requests.c.editor_id == job.editor_id,
             )
-            .values(status=status, error=error)
+            .values(
+                status=status,
+                error=error,
+                grounding=[item.model_dump(mode="json") for item in grounding] or None,
+            )
             .returning(draft_attempts.c.attempt)
         )
         return await connection.scalar(statement) is not None

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.application.drafts import DraftService, DraftWorker
 from src.bot.telegram import build_router, notify_result
+from src.integrations.llm.grounded import OpenAIGrounding
 from src.integrations.llm.openai import PROMPT_VERSION, OpenAIDraftGenerator
 from src.repository.postgres import PostgresDraftRepository
 from src.settings import Settings
@@ -62,6 +63,9 @@ async def run(settings: Settings) -> None:
                 partial(notify_result, bot),
                 prompt_version=PROMPT_VERSION,
                 model_name=settings.openai_model,
+                grounding=OpenAIGrounding(
+                    client, settings.openai_model, context_tokens=settings.openai_grounded_context_tokens,
+                ),
             )
 
             async with asyncio.TaskGroup() as tasks:

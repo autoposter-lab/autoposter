@@ -40,6 +40,7 @@ class Settings(DatabaseSettings):
     openai_proxy_url: str | None = None
     openai_model: str = Field(default="gpt-6-luna", min_length=1)
     openai_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
+    openai_grounded_context_tokens: int = Field(default=65_536, gt=0)
 
     @field_validator("telegram_bot_token", "openai_api_key")
     @classmethod

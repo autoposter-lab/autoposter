@@ -5,12 +5,15 @@ from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
+from src.application.grounding import GroundingFailure, GroundingGenerator, generate_grounded
+from src.application.grounding_models import GroundingRound
 from src.application.models import (
-    MAX_TELEGRAM_CHARS,
     DraftJob,
     DraftRequest,
     GenerationError,
     GenerationResult,
+    has_valid_length,
+    normalize_draft,
 )
 
 
@@ -23,8 +26,12 @@ class DraftRepository(Protocol):
     async def list_recent(self, editor_id: int) -> list[DraftJob]: ...
     async def retry(self, editor_id: int, request_id: UUID) -> DraftJob | None: ...
     async def claim_next(self) -> DraftJob | None: ...
-    async def complete(self, job: DraftJob, text: str) -> DraftJob | None: ...
-    async def fail(self, job: DraftJob, reason: str) -> DraftJob | None: ...
+    async def complete(
+        self, job: DraftJob, text: str, *, grounding: tuple[GroundingRound, ...] = ()
+    ) -> DraftJob | None: ...
+    async def fail(
+        self, job: DraftJob, reason: str, *, grounding: tuple[GroundingRound, ...] = ()
+    ) -> DraftJob | None: ...
 
 
 class DraftGenerator(Protocol):
@@ -59,12 +66,14 @@ class DraftWorker:
         *,
         prompt_version: str,
         model_name: str,
+        grounding: GroundingGenerator | None = None,
     ) -> None:
         self.repository = repository
         self.generator = generator
         self.notify = notify
         self.prompt_version = prompt_version
         self.model_name = model_name
+        self.grounding = grounding
 
     async def run(self) -> None:
         while True:
@@ -76,12 +85,7 @@ class DraftWorker:
         if job is None:
             return False
 
-        try:
-            text = await self._generate(job)
-        except GenerationError as error:
-            saved = await self.repository.fail(job, str(error))
-        else:
-            saved = await self.repository.complete(job, text)
+        saved = await self._process(job)
 
         if saved is not None:
             logger.info("draft_finished id=%s attempt=%s status=%s", saved.id, saved.attempt, saved.status)
@@ -93,13 +97,29 @@ class DraftWorker:
 
         return True
 
+    async def _process(self, job: DraftJob) -> DraftJob | None:
+        if job.request.materials is not None:
+            if self.grounding is None:
+                return await self.repository.fail(job, "Проверка по материалам недоступна.")
+            try:
+                text, rounds = await generate_grounded(job.request, self.grounding)
+            except GroundingFailure as error:
+                return await self.repository.fail(job, str(error), grounding=error.rounds)
+            return await self.repository.complete(job, text, grounding=rounds)
+
+        try:
+            text = await self._generate(job)
+        except GenerationError as error:
+            return await self.repository.fail(job, str(error))
+        return await self.repository.complete(job, text)
+
     async def _generate(self, job: DraftJob) -> str:
         text = await self._generate_once(job)
-        if _length_is_valid(text, job.request):
+        if has_valid_length(text, job.request):
             return text
 
         corrected = await self._generate_once(job, previous_text=text)
-        if not _length_is_valid(corrected, job.request):
+        if not has_valid_length(corrected, job.request):
             raise GenerationError(
                 f"Модель вернула {len(corrected)} симв. "
                 f"В задании указано {job.request.min_chars}–{job.request.max_chars} симв."
@@ -116,13 +136,13 @@ class DraftWorker:
             else:
                 result = await self.generator.generate(job.request, previous_text=previous_text)
 
-            text = result.text.replace("\r\n", "\n").replace("\r", "\n").strip()
+            text = normalize_draft(result.text)
             if not text:
                 raise GenerationError("Модель вернула пустой текст.")
             if "\x00" in text:
                 raise GenerationError("Модель вернула текст с недопустимым символом.")
 
-            outcome = "accepted" if _length_is_valid(text, job.request) else "invalid_length"
+            outcome = "accepted" if has_valid_length(text, job.request) else "invalid_length"
             return text
         except asyncio.CancelledError:
             outcome = "interrupted"
@@ -146,8 +166,3 @@ class DraftWorker:
                 round((monotonic() - started) * 1000),
                 outcome,
             )
-
-
-def _length_is_valid(text: str, request: DraftRequest) -> bool:
-    length = len(text)
-    return request.min_chars <= length <= request.max_chars and length <= MAX_TELEGRAM_CHARS
