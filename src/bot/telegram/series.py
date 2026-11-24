@@ -36,6 +36,7 @@ from .common import (
     show_grounding_report,
 )
 from .grounding import FACTS_PROMPT, FRAGMENTS_PROMPT, _validation_message, format_materials, parse_fact, parse_fragment
+from .publication import open_release_button
 
 
 logger = logging.getLogger(__name__)
@@ -182,7 +183,9 @@ async def _show_series(bot: Bot, editor_id: int, view: SeriesView | None) -> Non
     await send_chunks(bot, editor_id, "\n\n".join(blocks), keyboard)
 
 
-async def _show_post(bot: Bot, editor_id: int, view: SeriesView, post: SeriesPost) -> None:
+async def _show_post(
+    bot: Bot, editor_id: int, view: SeriesView, post: SeriesPost, *, publication_enabled: bool,
+) -> None:
     job = post.job
     rows = [[_button("Открыть серию", view.id)]]
     following = next((item for item in view.posts if item.number == post.number + 1), None)
@@ -190,6 +193,8 @@ async def _show_post(bot: Bot, editor_id: int, view: SeriesView, post: SeriesPos
         rows[0].append(_button(f"Открыть {following.number}", view.id, SeriesOperation.OPEN, following.number))
     if job.request.materials is not None:
         rows.append([_button("Исходные материалы", view.id, SeriesOperation.MATERIALS, post.number)])
+    if publication_enabled and job.status == JobStatus.READY and job.draft_number is not None:
+        rows.append([open_release_button(job.draft_number)])
 
     text = f"Позиция №{post.number} в серии\n{job.request.topic}\n{STATUS_TEXT[job.status]}"
     if job.draft_number is not None:
@@ -222,7 +227,7 @@ async def _open_material_form(
     await send_chunks(bot, editor_id, f"Материалы для позиции №{position}.\n\n{FRAGMENTS_PROMPT}")
 
 
-def register_series_handlers(router: Router, service: SeriesService) -> None:
+def register_series_handlers(router: Router, service: SeriesService, *, publication_enabled: bool = False) -> None:
     @router.message(Command("newseries"))
     async def start(message: Message, state: FSMContext) -> None:
         await state.set_data({"series_id": str(uuid4())})
@@ -427,7 +432,7 @@ def register_series_handlers(router: Router, service: SeriesService) -> None:
             blocked = post is view.first_unfinished and post.job.status in RETRYABLE_STATUSES
             can_open = post.job.status == JobStatus.READY or blocked
             if action == SeriesOperation.OPEN and can_open:
-                await _show_post(bot, editor_id, view, post)
+                await _show_post(bot, editor_id, view, post, publication_enabled=publication_enabled)
                 return
             if action == SeriesOperation.MATERIALS and can_open and post.job.request.materials is not None:
                 await send_chunks(bot, editor_id, format_materials(post.job.request.materials))

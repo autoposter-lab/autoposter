@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from functools import partial
 
@@ -13,26 +14,39 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.application.drafts import DraftService, DraftWorker
+from src.application.publication import PublicationWorker, ReviewWorker
+from src.application.publication_models import DestinationError
 from src.bot.telegram import build_router, notify_result
+from src.bot.telegram.publication import notify_release
 from src.integrations.llm.grounded import OpenAIGrounding
 from src.integrations.llm.openai import PROMPT_VERSION, SERIES_PROMPT_VERSION, OpenAIDraftGenerator
+from src.integrations.telegram.publication import PublicationSession, TelegramPublisher
 from src.repository.postgres import PostgresDraftRepository
+from src.repository.publication import PostgresPublicationRepository
 from src.settings import Settings
 
 
 logger = logging.getLogger(__name__)
 
 
-async def run_generation(worker: DraftWorker, repository: PostgresDraftRepository) -> None:
+async def _run_with_db_recovery(
+    work: Callable[[], Awaitable[None]],
+    recover: Callable[[], Awaitable[None]],
+    label: str,
+) -> None:
     while True:
         try:
-            # При потере связи результат записи мог остаться неизвестным.
-            # Возобновляем очередь, а начатые попытки оставляем для явного повтора.
-            await repository.interrupt_running()
-            await worker.run()
+            await recover()
+            await work()
         except (InterfaceError, OperationalError) as error:
-            logger.warning("generation_storage_retry error=%s", type(error).__name__)
+            logger.warning("%s_storage_retry error=%s", label, type(error).__name__)
             await asyncio.sleep(2)
+
+
+async def run_generation(worker: DraftWorker, repository: PostgresDraftRepository) -> None:
+    # При потере связи результат записи мог остаться неизвестным.
+    # Возобновляем очередь, а начатые попытки оставляем для явного повтора.
+    await _run_with_db_recovery(worker.run, repository.interrupt_running, "generation")
 
 
 async def run(settings: Settings) -> None:
@@ -43,9 +57,17 @@ async def run(settings: Settings) -> None:
     )
     try:
         repository = PostgresDraftRepository(engine)
-        bot = Bot(
-            token=settings.telegram_bot_token.get_secret_value(),
-            session=AiohttpSession(proxy=settings.telegram_proxy_url or None),
+        channel_id = settings.telegram_test_channel_id
+        proxy = settings.telegram_proxy_url or None
+        session = (
+            PublicationSession(channel_id=channel_id, proxy=proxy)
+            if channel_id is not None else AiohttpSession(proxy=proxy)
+        )
+        bot = Bot(token=settings.telegram_bot_token.get_secret_value(), session=session)
+        publications = PostgresPublicationRepository(engine, channel_id) if channel_id is not None else None
+        publisher = (
+            TelegramPublisher(bot, channel_id, timeout=settings.telegram_publication_timeout_seconds)
+            if channel_id is not None else None
         )
         async with bot, AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
@@ -53,12 +75,20 @@ async def run(settings: Settings) -> None:
             max_retries=0,
             http_client=DefaultAsyncHttpxClient(proxy=settings.openai_proxy_url or None),
         ) as client:
+            destination = await publisher.verify_destination() if publisher is not None else None
             dispatcher = Dispatcher(storage=MemoryStorage())
             dispatcher.include_router(build_router(
-                DraftService(repository), settings.telegram_editor_ids, series_service=repository,
+                DraftService(repository),
+                settings.telegram_editor_ids,
+                series_service=repository,
+                publication_service=publications,
+                destination=destination,
             ))
 
             generator = OpenAIDraftGenerator(
+                client, settings.openai_model, context_tokens=settings.openai_context_tokens,
+            )
+            grounding = OpenAIGrounding(
                 client, settings.openai_model, context_tokens=settings.openai_context_tokens,
             )
             worker = DraftWorker(
@@ -68,17 +98,32 @@ async def run(settings: Settings) -> None:
                 prompt_version=PROMPT_VERSION,
                 model_name=settings.openai_model,
                 series_prompt_version=SERIES_PROMPT_VERSION,
-                grounding=OpenAIGrounding(
-                    client, settings.openai_model, context_tokens=settings.openai_context_tokens,
-                ),
+                grounding=grounding,
             )
 
             async with asyncio.TaskGroup() as tasks:
-                background = tasks.create_task(run_generation(worker, repository))
+                background = [tasks.create_task(run_generation(worker, repository))]
+                if publications is not None and publisher is not None:
+                    delivery = PublicationWorker(
+                        publications,
+                        publisher,
+                        partial(notify_release, bot),
+                        poll_seconds=settings.telegram_publication_poll_seconds,
+                    )
+                    reviews = ReviewWorker(publications, grounding)
+                    background.extend((
+                        tasks.create_task(_run_with_db_recovery(
+                            delivery.run, publications.recover_sending, "publication",
+                        )),
+                        tasks.create_task(_run_with_db_recovery(
+                            reviews.run, publications.recover_reviews, "publication_review",
+                        )),
+                    ))
                 try:
                     await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
                 finally:
-                    background.cancel()
+                    for task in background:
+                        task.cancel()
     finally:
         await engine.dispose()
 
@@ -94,7 +139,10 @@ def main() -> None:
         raise SystemExit("Проверь формат переменных окружения по .env.example.") from None
 
     with suppress(KeyboardInterrupt):
-        asyncio.run(run(settings))
+        try:
+            asyncio.run(run(settings))
+        except DestinationError as error:
+            raise SystemExit(str(error)) from None
 
 
 if __name__ == "__main__":

@@ -101,9 +101,53 @@ draft_versions = Table(
     Column("attempt", Integer, nullable=False),
     Column("source", Text, nullable=False),
     Column("body", Text, nullable=False),
+    Column("editor_id", BigInteger),
+    Column("edited_at", DateTime(timezone=True)),
+    Column("previous_version_id", BigInteger, ForeignKey("draft_versions.id")),
+    Column("review_status", Text, nullable=False, server_default="passed"),
+    Column("review_report", JSONB(none_as_null=True)),
+    Column("review_error", Text),
+    CheckConstraint("review_status IN ('pending','checking','passed','failed')", name="ck_draft_versions_review"),
     ForeignKeyConstraint(["request_id", "attempt"], ["draft_attempts.request_id", "draft_attempts.attempt"]),
     UniqueConstraint("request_id", "version", name="uq_draft_versions_request_version"),
     CheckConstraint("version >= 1", name="ck_draft_versions_number"),
+)
+
+releases = Table(
+    "releases", metadata,
+    Column("id", BigInteger(), Identity(always=True), primary_key=True),
+    Column("draft_number", BigInteger(), ForeignKey("drafts.number"), nullable=False),
+    Column("platform", Text(), nullable=False),
+    Column("channel_id", BigInteger(), nullable=False),
+    Column("revision", Integer(), nullable=False),
+    Column("status", Text(), nullable=False),
+    Column("scheduled_at", DateTime(timezone=True), nullable=False),
+    Column("zone", Text(), nullable=False),
+    Column("retry_at", DateTime(timezone=True)),
+    Column("rate_limits", Integer(), nullable=False, server_default="0"),
+    Column("error", Text()),
+    Column("sent_version_id", BigInteger(), ForeignKey("draft_versions.id")),
+    Column("message_id", BigInteger()),
+    Column("sent_at", DateTime(timezone=True)),
+    UniqueConstraint("draft_number", "platform", "channel_id", name="uq_releases_destination"),
+    UniqueConstraint("channel_id", "message_id", name="uq_releases_channel_message"),
+    CheckConstraint("status IN ('scheduled','sending','published','cancelled','failed','unknown')", name="ck_releases_status"),
+    Index("ix_releases_due", "platform", "channel_id", "status", "scheduled_at"),
+)
+
+delivery_attempts = Table(
+    "delivery_attempts", metadata,
+    Column("id", BigInteger(), Identity(always=True), primary_key=True),
+    Column("release_id", BigInteger(), ForeignKey("releases.id"), nullable=False),
+    Column("version_id", BigInteger(), ForeignKey("draft_versions.id"), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("reconciled_at", DateTime(timezone=True)),
+    Column("outcome", Text(), nullable=False),
+    Column("reason", Text()),
+    Column("retry_after", BigInteger()),
+    CheckConstraint("outcome IN ('sending','sent','rate_limited','rejected','unknown','reconciled')", name="ck_delivery_attempts_outcome"),
+    Index("ix_delivery_attempts_release", "release_id", "id"),
 )
 
 blog_series = Table(

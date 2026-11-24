@@ -19,6 +19,8 @@ from aiogram.types import (
 from src.application.drafts import DraftService
 from src.application.grounding_models import MaterialSet
 from src.application.models import DraftJob, DraftRequest, JobStatus, RequestConflict
+from src.application.publication import PublicationService
+from src.application.publication_models import ChannelDestination
 from src.application.series import SeriesService
 
 from .common import (
@@ -40,6 +42,7 @@ from .grounding import (
     parse_fact,
     parse_fragment,
 )
+from .publication import open_release_button, register_release_handlers
 from .series import notify_series_result, register_series_handlers
 
 
@@ -84,10 +87,12 @@ def _retry_button(job: DraftJob) -> InlineKeyboardButton:
     )
 
 
-def _job_keyboard(job: DraftJob) -> InlineKeyboardMarkup | None:
+def _job_keyboard(job: DraftJob, *, publication_enabled: bool) -> InlineKeyboardMarkup | None:
     rows = []
     if job.status in RETRYABLE_STATUSES:
         rows.append([_retry_button(job)])
+    if publication_enabled and job.status == JobStatus.READY and job.draft_number is not None:
+        rows.append([open_release_button(job.draft_number)])
     if job.request.materials is not None:
         rows.append([InlineKeyboardButton(
             text="Исходные материалы", callback_data=ViewMaterials(request_id=job.id).pack()
@@ -98,8 +103,8 @@ def _job_keyboard(job: DraftJob) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
-async def _show_job(bot: Bot, editor_id: int, job: DraftJob) -> None:
-    keyboard = _job_keyboard(job)
+async def _show_job(bot: Bot, editor_id: int, job: DraftJob, *, publication_enabled: bool = False) -> None:
+    keyboard = _job_keyboard(job, publication_enabled=publication_enabled)
     if job.status == JobStatus.READY and job.text is not None:
         await bot.send_message(
             editor_id, f"Черновик №{job.draft_number} готов.", reply_markup=keyboard, parse_mode=None,
@@ -156,8 +161,10 @@ async def notify_result(bot: Bot, job: DraftJob) -> None:
 
 def build_router(
     service: DraftService, editor_ids: frozenset[int], *, series_service: SeriesService | None = None,
+    publication_service: PublicationService | None = None, destination: ChannelDestination | None = None,
 ) -> Router:
     router = Router(name="drafts")
+    publication_enabled = publication_service is not None and destination is not None
 
     async def editor_message(message: Message) -> bool:
         return (
@@ -182,12 +189,17 @@ def build_router(
             "\n\n/newseries создаст план серии из десяти постов. /series покажет сохранённые серии."
             if series_service is not None else ""
         )
+        publication_help = (
+            "\n\n/release покажет готовые черновики и их выпуски. "
+            "Команда /release с номером откроет карточку черновика для правки и планирования."
+            if publication_enabled else ""
+        )
         await message.answer(
             "Чтобы подготовить черновик поста, отправь /newpost. "
             "Бот спросит тему, аудиторию и объём и покажет задание перед запуском.\n\n"
             "/grounded запустит режим «По материалам» с проверкой черновика по исходным фрагментам.\n\n"
             "/drafts покажет сохранённые задания и черновики. /cancel отменит заполнение формы."
-            + series_help,
+            + series_help + publication_help,
             parse_mode=None,
         )
 
@@ -204,7 +216,9 @@ def build_router(
             return
         data = await state.get_data()
         await state.clear()
-        if "series_id" in data:
+        if "publication_draft" in data:
+            command = f"/release {data['publication_draft']}"
+        elif "series_id" in data:
             command = "/series" if "materials_attempt" in data else "/newseries"
         else:
             command = "/grounded" if data.get("grounded") else "/newpost"
@@ -242,8 +256,10 @@ def build_router(
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
         await message.answer("\n\n".join(lines), reply_markup=keyboard, parse_mode=None)
 
+    if publication_service is not None and destination is not None:
+        register_release_handlers(router, publication_service, destination)
     if series_service is not None:
-        register_series_handlers(router, series_service)
+        register_series_handlers(router, series_service, publication_enabled=publication_enabled)
 
     @router.message(StateFilter(DraftForm.topic))
     async def enter_topic(message: Message, state: FSMContext) -> None:
@@ -375,7 +391,7 @@ def build_router(
                 parse_mode=None,
             )
             return
-        await _show_job(bot, editor_id, job)
+        await _show_job(bot, editor_id, job, publication_enabled=publication_enabled)
 
     @router.callback_query(OpenDraft.filter())
     @router.callback_query(RetryDraft.filter())
@@ -440,6 +456,6 @@ def build_router(
                     parse_mode=None,
                 )
             return
-        await _show_job(bot, editor_id, job)
+        await _show_job(bot, editor_id, job, publication_enabled=publication_enabled)
 
     return router

@@ -35,6 +35,9 @@ class DatabaseSettings(BaseSettings):
 class Settings(DatabaseSettings):
     telegram_bot_token: SecretStr
     telegram_proxy_url: str | None = None
+    telegram_test_channel_id: int | None = Field(default=None, lt=0)
+    telegram_publication_timeout_seconds: float = Field(default=15, gt=0, allow_inf_nan=False)
+    telegram_publication_poll_seconds: float = Field(default=1, gt=0, allow_inf_nan=False)
     telegram_editor_ids: frozenset[int] = Field(min_length=1)
     openai_api_key: SecretStr
     openai_proxy_url: str | None = None
@@ -45,6 +48,11 @@ class Settings(DatabaseSettings):
         gt=0,
         validation_alias=AliasChoices("OPENAI_CONTEXT_TOKENS", "OPENAI_GROUNDED_CONTEXT_TOKENS"),
     )
+
+    @field_validator("telegram_test_channel_id", mode="before")
+    @classmethod
+    def empty_test_channel(cls, value: str | int | None) -> str | int | None:
+        return None if value == "" else value
 
     @field_validator("telegram_bot_token", "openai_api_key")
     @classmethod

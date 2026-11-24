@@ -51,7 +51,7 @@ async def generate_grounded(
             text = normalize_draft(candidate.text)
             report = await generator.verify(request, text)
             rounds[-1] = GroundingRound(candidate=candidate, report=report)
-            _validate_evidence(report, materials, text)
+            validate_evidence(report, materials, text)
             rounds[-1] = rounds[-1].model_copy(update={"validated": True})
 
             if any(
@@ -72,7 +72,7 @@ async def generate_grounded(
     )
 
 
-def _validate_evidence(report: GroundingReport, materials: MaterialSet, text: str) -> None:
+def validate_evidence(report: GroundingReport, materials: MaterialSet, text: str) -> None:
     required = {fact.number: fact for fact in materials.facts}
     numbers = {finding.number for finding in report.facts}
     if numbers != required.keys() or len(report.facts) != len(required):
@@ -103,15 +103,21 @@ def _validate_evidence(report: GroundingReport, materials: MaterialSet, text: st
             raise GenerationError("Подтверждение ссылается на другой фрагмент, чем указал редактор.")
 
 
+
+def has_supported_claims(report: GroundingReport) -> bool:
+    return bool(report.claims) and all(
+        finding.status == FindingStatus.SUPPORTED for finding in (*report.claims, *report.facts)
+    )
+
+
 def _correction(text: str, request: DraftRequest, report: GroundingReport) -> str:
     instructions = []
     if not has_valid_length(text, request):
         instructions.append(
             f"Уложись в диапазон от {request.min_chars} до {request.max_chars} символов с пробелами."
         )
-    findings = (*report.claims, *report.facts)
     if not report.claims:
         instructions.append("Добавь хотя бы один тезис, подтверждённый исходным фрагментом.")
-    elif any(finding.status != FindingStatus.SUPPORTED for finding in findings):
+    elif not has_supported_claims(report):
         instructions.append("Исправь или убери неподтверждённые утверждения и включи обязательные сведения.")
     return " ".join(instructions)

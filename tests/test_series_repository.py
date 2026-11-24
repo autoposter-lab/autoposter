@@ -318,12 +318,15 @@ async def test_migration_refuses_downgrade_with_existing_series(repository, plan
         config.attributes["connection"] = connection
         command.downgrade(config, "0002_grounded_drafts")
 
+    async with engine.connect() as connection:
+        before = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+
     with pytest.raises(DBAPIError, match="Cannot downgrade while blog series exist"):
         async with engine.begin() as connection:
             await connection.run_sync(downgrade)
 
     async with engine.connect() as connection:
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0003_blog_series"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == before
     assert await drafts.get_series(EDITOR, series_id) == initial
     running = await drafts.claim_next()
     assert running.series_number == 1
