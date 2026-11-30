@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
@@ -33,6 +34,7 @@ class DatabaseSettings(BaseSettings):
 
 
 class Settings(DatabaseSettings):
+    polling_health_file: Path | None = None
     telegram_bot_token: SecretStr
     telegram_proxy_url: str | None = None
     telegram_test_channel_id: int | None = Field(default=None, lt=0)

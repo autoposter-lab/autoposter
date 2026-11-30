@@ -1,0 +1,14 @@
+[Unit]
+Description=Update the Autoposter test deployment
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=codevryn
+WorkingDirectory=/home/codevryn/autoposter-test
+Environment=DOCKER_CONFIG=/home/codevryn/autoposter-test/registry
+ExecStart=/home/codevryn/autoposter-test/update.sh
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
