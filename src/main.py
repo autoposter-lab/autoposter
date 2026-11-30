@@ -18,6 +18,7 @@ from src.application.publication import PublicationWorker, ReviewWorker
 from src.application.publication_models import DestinationError
 from src.bot.telegram import build_router, notify_result
 from src.bot.telegram.publication import notify_release
+from src.health import track_polling
 from src.integrations.llm.grounded import OpenAIGrounding
 from src.integrations.llm.openai import PROMPT_VERSION, SERIES_PROMPT_VERSION, OpenAIDraftGenerator
 from src.integrations.telegram.publication import PublicationSession, TelegramPublisher
@@ -63,6 +64,9 @@ async def run(settings: Settings) -> None:
             PublicationSession(channel_id=channel_id, proxy=proxy)
             if channel_id is not None else AiohttpSession(proxy=proxy)
         )
+        if settings.polling_health_file is not None:
+            track_polling(session, settings.polling_health_file)
+
         bot = Bot(token=settings.telegram_bot_token.get_secret_value(), session=session)
         publications = PostgresPublicationRepository(engine, channel_id) if channel_id is not None else None
         publisher = (
