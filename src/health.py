@@ -1,17 +1,23 @@
+from __future__ import annotations
+
 import asyncio
 import os
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from aiogram.client.session.base import BaseSession
-from aiogram.methods import GetUpdates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.settings import DatabaseSettings
 
+if TYPE_CHECKING:
+    from aiogram.client.session.base import BaseSession
+
 
 def track_polling(session: BaseSession, marker: Path) -> None:
+    from aiogram.methods import GetUpdates
+
     marker.unlink(missing_ok=True)
 
     @session.middleware
