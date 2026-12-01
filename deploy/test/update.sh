@@ -24,7 +24,7 @@ if [[ $# == 0 && -f state/pending-image ]]; then
     fi
     echo "Resuming the interrupted deployment of $candidate."
 elif [[ $# == 0 ]]; then
-    digest=$(docker image pull "$repository:test" | awk '/^Digest: / {print $2}')
+    digest=$(docker image pull "$repository:main" | awk '/^Digest: / {print $2}')
     if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
         echo "The registry did not return a valid image digest." >&2
         exit 1
