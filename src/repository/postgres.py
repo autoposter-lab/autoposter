@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -21,6 +22,7 @@ from sqlalchemy import (
     func,
     insert,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
@@ -113,12 +115,26 @@ draft_versions = Table(
     CheckConstraint("version >= 1", name="ck_draft_versions_number"),
 )
 
+channel_connections = Table(
+    "channel_connections", metadata,
+    Column("id", BigInteger(), Identity(always=True), primary_key=True),
+    Column("editor_id", BigInteger(), nullable=False),
+    Column("channel_id", BigInteger(), nullable=False),
+    Column("title", Text(), nullable=False),
+    Column("active", Boolean(), nullable=False, server_default=text("true")),
+    CheckConstraint("editor_id > 0 AND channel_id < 0", name="ck_channel_connections_ids"),
+    Index("uq_channel_connections_editor_active", "editor_id", unique=True, postgresql_where=text("active")),
+    Index("uq_channel_connections_channel_active", "channel_id", unique=True, postgresql_where=text("active")),
+)
+
 releases = Table(
     "releases", metadata,
     Column("id", BigInteger(), Identity(always=True), primary_key=True),
     Column("draft_number", BigInteger(), ForeignKey("drafts.number"), nullable=False),
     Column("platform", Text(), nullable=False),
     Column("channel_id", BigInteger(), nullable=False),
+    Column("connection_id", BigInteger(), ForeignKey("channel_connections.id")),
+    Column("approved_version_id", BigInteger(), ForeignKey("draft_versions.id")),
     Column("revision", Integer(), nullable=False),
     Column("status", Text(), nullable=False),
     Column("scheduled_at", DateTime(timezone=True), nullable=False),
@@ -133,6 +149,10 @@ releases = Table(
     UniqueConstraint("channel_id", "message_id", name="uq_releases_channel_message"),
     CheckConstraint("status IN ('scheduled','sending','published','cancelled','failed','unknown')", name="ck_releases_status"),
     Index("ix_releases_due", "platform", "channel_id", "status", "scheduled_at"),
+    Index(
+        "uq_personal_release_draft", "draft_number", unique=True,
+        postgresql_where=text("connection_id IS NOT NULL"),
+    ),
 )
 
 delivery_attempts = Table(

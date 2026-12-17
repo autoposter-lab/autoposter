@@ -14,12 +14,13 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    ReplyKeyboardRemove,
 )
 
 from src.application.drafts import DraftService
 from src.application.grounding_models import MaterialSet
 from src.application.models import DraftJob, DraftRequest, JobStatus, RequestConflict
-from src.application.publication import PublicationService
+from src.application.publication import DestinationVerifier, PublicationService
 from src.application.publication_models import ChannelDestination
 from src.application.series import SeriesService
 
@@ -43,6 +44,7 @@ from .grounding import (
     parse_fragment,
 )
 from .publication import open_release_button, register_release_handlers
+from .channels import ChannelForm, channels_button, register_channel_handlers
 from .series import notify_series_result, register_series_handlers
 
 
@@ -152,19 +154,23 @@ async def _show_confirmation(message: Message, state: FSMContext, data: dict, re
     await message.answer(summary, reply_markup=keyboard, parse_mode=None)
 
 
-async def notify_result(bot: Bot, job: DraftJob) -> None:
+async def notify_result(bot: Bot, job: DraftJob, *, publication_enabled: bool = False) -> None:
     if job.series_id is not None and job.series_number is not None:
-        await notify_series_result(bot, job, job.series_id, job.series_number)
+        await notify_series_result(
+            bot, job, job.series_id, job.series_number, publication_enabled=publication_enabled,
+        )
         return
-    await _show_job(bot, job.editor_id, job)
+    await _show_job(bot, job.editor_id, job, publication_enabled=publication_enabled)
 
 
 def build_router(
     service: DraftService, editor_ids: frozenset[int], *, series_service: SeriesService | None = None,
     publication_service: PublicationService | None = None, destination: ChannelDestination | None = None,
+    destination_verifier: DestinationVerifier | None = None,
 ) -> Router:
     router = Router(name="drafts")
-    publication_enabled = publication_service is not None and destination is not None
+    personal_channels = publication_service is not None and destination_verifier is not None and destination is None
+    publication_enabled = publication_service is not None and (destination is not None or personal_channels)
 
     async def editor_message(message: Message) -> bool:
         return (
@@ -194,20 +200,26 @@ def build_router(
             "Команда /release с номером откроет карточку черновика для правки и планирования."
             if publication_enabled else ""
         )
+        if personal_channels:
+            publication_help += "\n\n/channels позволяет подключить и отключить свой Telegram-канал."
         await message.answer(
             "Чтобы подготовить черновик поста, отправь /newpost. "
             "Бот спросит тему, аудиторию и объём и покажет задание перед запуском.\n\n"
             "/grounded запустит режим «По материалам» с проверкой черновика по исходным фрагментам.\n\n"
             "/drafts покажет сохранённые задания и черновики. /cancel отменит заполнение формы."
             + series_help + publication_help,
+            reply_markup=channels_button() if personal_channels else None,
             parse_mode=None,
         )
 
     @router.message(Command("newpost", "grounded"))
     async def start_form(message: Message, state: FSMContext, command: CommandObject) -> None:
+        remove_keyboard = await state.get_state() == ChannelForm.select.state
         await state.set_data({"request_id": str(uuid4()), "grounded": command.command == "grounded"})
         await state.set_state(DraftForm.topic)
-        await message.answer("Укажи тему поста.", parse_mode=None)
+        await message.answer(
+            "Укажи тему поста.", reply_markup=ReplyKeyboardRemove() if remove_keyboard else None, parse_mode=None,
+        )
 
     @router.message(Command("cancel"))
     async def cancel_form(message: Message, state: FSMContext) -> None:
@@ -216,6 +228,13 @@ def build_router(
             return
         data = await state.get_data()
         await state.clear()
+        if any(key in data for key in ("channel_request_id", "channel_nonce")):
+            await message.answer(
+                "Подключение не изменено. Если ты уже выдал права боту в новом канале, "
+                "их можно отозвать в настройках администраторов. Управление подключением - /channels.",
+                reply_markup=ReplyKeyboardRemove(), parse_mode=None,
+            )
+            return
         if "publication_draft" in data:
             command = f"/release {data['publication_draft']}"
         elif "series_id" in data:
@@ -256,7 +275,9 @@ def build_router(
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
         await message.answer("\n\n".join(lines), reply_markup=keyboard, parse_mode=None)
 
-    if publication_service is not None and destination is not None:
+    if personal_channels:
+        register_channel_handlers(router, publication_service, destination_verifier)
+    if publication_enabled:
         register_release_handlers(router, publication_service, destination)
     if series_service is not None:
         register_series_handlers(router, series_service, publication_enabled=publication_enabled)

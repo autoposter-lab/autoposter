@@ -56,13 +56,13 @@ def test_shared_context_budget_accepts_previous_variable_name(tmp_path, monkeypa
     assert Settings(_env_file=env_file).openai_context_tokens == 64000
 
 
-def test_test_channel_is_optional_and_uses_a_numeric_channel_id(tmp_path, monkeypatch):
+def test_legacy_fixed_channel_setting_is_ignored(tmp_path, monkeypatch):
     values = {
         "TELEGRAM_BOT_TOKEN": "123456:TEST_TOKEN",
         "TELEGRAM_EDITOR_IDS": "[123456]",
         "OPENAI_API_KEY": "test-key",
         "DATABASE_URL": "postgresql+psycopg://test:test@localhost/example",
-        "TELEGRAM_TEST_CHANNEL_ID": "",
+        "TELEGRAM_TEST_CHANNEL_ID": "-1001234567890",
     }
     for key in values:
         monkeypatch.delenv(key, raising=False)
@@ -70,6 +70,5 @@ def test_test_channel_is_optional_and_uses_a_numeric_channel_id(tmp_path, monkey
     env_file = tmp_path / ".env"
     env_file.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
 
-    assert Settings(_env_file=env_file).telegram_test_channel_id is None
-    monkeypatch.setenv("TELEGRAM_TEST_CHANNEL_ID", "-1001234567890")
-    assert Settings(_env_file=env_file).telegram_test_channel_id == -1001234567890
+    settings = Settings(_env_file=env_file)
+    assert "telegram_test_channel_id" not in settings.model_dump()
