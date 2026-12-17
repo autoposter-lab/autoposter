@@ -5,7 +5,6 @@ from contextlib import suppress
 from functools import partial
 
 from aiogram import Bot, Dispatcher
-from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import ValidationError
@@ -58,35 +57,26 @@ async def run(settings: Settings) -> None:
     )
     try:
         repository = PostgresDraftRepository(engine)
-        channel_id = settings.telegram_test_channel_id
-        proxy = settings.telegram_proxy_url or None
-        session = (
-            PublicationSession(channel_id=channel_id, proxy=proxy)
-            if channel_id is not None else AiohttpSession(proxy=proxy)
-        )
+        session = PublicationSession(channel_id=None, proxy=settings.telegram_proxy_url or None)
         if settings.polling_health_file is not None:
             track_polling(session, settings.polling_health_file)
 
         bot = Bot(token=settings.telegram_bot_token.get_secret_value(), session=session)
-        publications = PostgresPublicationRepository(engine, channel_id) if channel_id is not None else None
-        publisher = (
-            TelegramPublisher(bot, channel_id, timeout=settings.telegram_publication_timeout_seconds)
-            if channel_id is not None else None
-        )
+        publications = PostgresPublicationRepository(engine, None)
+        publisher = TelegramPublisher(bot, None, timeout=settings.telegram_publication_timeout_seconds)
         async with bot, AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             timeout=settings.openai_timeout_seconds,
             max_retries=0,
             http_client=DefaultAsyncHttpxClient(proxy=settings.openai_proxy_url or None),
         ) as client:
-            destination = await publisher.verify_destination() if publisher is not None else None
             dispatcher = Dispatcher(storage=MemoryStorage())
             dispatcher.include_router(build_router(
                 DraftService(repository),
                 settings.telegram_editor_ids,
                 series_service=repository,
                 publication_service=publications,
-                destination=destination,
+                destination_verifier=publisher,
             ))
 
             generator = OpenAIDraftGenerator(
@@ -98,7 +88,7 @@ async def run(settings: Settings) -> None:
             worker = DraftWorker(
                 repository,
                 generator,
-                partial(notify_result, bot),
+                partial(notify_result, bot, publication_enabled=True),
                 prompt_version=PROMPT_VERSION,
                 model_name=settings.openai_model,
                 series_prompt_version=SERIES_PROMPT_VERSION,
@@ -107,22 +97,21 @@ async def run(settings: Settings) -> None:
 
             async with asyncio.TaskGroup() as tasks:
                 background = [tasks.create_task(run_generation(worker, repository))]
-                if publications is not None and publisher is not None:
-                    delivery = PublicationWorker(
-                        publications,
-                        publisher,
-                        partial(notify_release, bot),
-                        poll_seconds=settings.telegram_publication_poll_seconds,
-                    )
-                    reviews = ReviewWorker(publications, grounding)
-                    background.extend((
-                        tasks.create_task(_run_with_db_recovery(
-                            delivery.run, publications.recover_sending, "publication",
-                        )),
-                        tasks.create_task(_run_with_db_recovery(
-                            reviews.run, publications.recover_reviews, "publication_review",
-                        )),
-                    ))
+                delivery = PublicationWorker(
+                    publications,
+                    publisher,
+                    partial(notify_release, bot),
+                    poll_seconds=settings.telegram_publication_poll_seconds,
+                )
+                reviews = ReviewWorker(publications, grounding)
+                background.extend((
+                    tasks.create_task(_run_with_db_recovery(
+                        delivery.run, publications.recover_sending, "publication",
+                    )),
+                    tasks.create_task(_run_with_db_recovery(
+                        reviews.run, publications.recover_reviews, "publication_review",
+                    )),
+                ))
                 try:
                     await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
                 finally:
