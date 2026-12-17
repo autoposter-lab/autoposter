@@ -18,7 +18,6 @@ from src.application.grounding_models import (
 )
 from src.application.models import DraftRequest
 from src.application.publication_models import (
-    ChannelDestination,
     DeliveryAttempt,
     DeliveryKind,
     DeliveryOutcome,
@@ -37,9 +36,9 @@ DUE = NOW + timedelta(minutes=30)
 ZONE = "Europe/Moscow"
 
 
-async def ready(repository, *, materials=None, editor_id=EDITOR):
+async def ready(repository, *, materials=None):
     drafts, engine = repository
-    submitted = await drafts.submit(uuid4(), editor_id, DraftRequest("Тема", "Читатели", 3, 40, materials=materials))
+    submitted = await drafts.submit(uuid4(), EDITOR, DraftRequest("Тема", "Читатели", 3, 40, materials=materials))
     job = await drafts.claim_next()
     report = GroundingReport(claims=(), facts=())
     rounds = (
@@ -53,7 +52,7 @@ async def ready(repository, *, materials=None, editor_id=EDITOR):
     )
     completed = await drafts.complete(job, "Пост", grounding=rounds)
     service = PostgresPublicationRepository(engine, CHANNEL)
-    card = await service.get_card(editor_id, completed.draft_number)
+    card = await service.get_card(EDITOR, completed.draft_number)
     assert card.version.number == 1 and card.version.text == "Пост"
     assert card.version.report == (report if materials else None)
     assert card.version.review == ReviewStatus.PASSED
@@ -223,7 +222,7 @@ async def test_downgrade_protects_edits_and_release_history(repository, change):
             await connection.run_sync(downgrade)
     async with engine.connect() as connection:
         assert (
-            await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0005_channel_connections"
+            await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0004_telegram_publication"
         )
 
 
@@ -350,152 +349,3 @@ async def test_failed_capture_rolls_back_attempt_and_preserves_schedule(reposito
     assert await service.get_card(EDITOR, card.draft_number) == planned
     async with repository[1].connect() as conn:
         assert await conn.scalar(text("SELECT COUNT(*) FROM delivery_attempts")) == 0
-
-
-async def personal_schedule(service, card, channel_id, *, when=DUE):
-    return await service.schedule(
-        card.editor_id, card.draft_number, card.version.id,
-        card.release.revision if card.release else 0, when, ZONE, NOW, channel_id=channel_id,
-    )
-
-
-async def test_personal_channels_isolate_owners_and_route_deliveries(repository):
-    _, first = await ready(repository)
-    other_editor = EDITOR + 1
-    _, second = await ready(repository, editor_id=other_editor)
-    service = PostgresPublicationRepository(repository[1], None)
-    first_destination = ChannelDestination(CHANNEL, "Первый канал")
-    second_destination = ChannelDestination(CHANNEL - 1, "Второй канал")
-    assert await service.get_destination(EDITOR) is None
-    assert not (await personal_schedule(service, first, CHANNEL)).applied
-    assert await service.connect_destination(EDITOR, first_destination)
-    assert not await service.connect_destination(other_editor, first_destination)
-    assert await service.connect_destination(other_editor, second_destination)
-    assert await service.get_destination(EDITOR) == first_destination
-    assert await service.get_destination(other_editor) == second_destination
-    assert await service.get_card(other_editor, first.draft_number) is None
-    assert not (await personal_schedule(service, first, second_destination.id)).applied
-    assert (await personal_schedule(service, first, first_destination.id)).applied
-    assert (await personal_schedule(service, second, second_destination.id)).applied
-    assert (await service.list_cards(EDITOR))[0].draft_number == first.draft_number
-    assert not await service.disconnect_destination(other_editor, first_destination.id)
-    for editor_id, destination in ((EDITOR, first_destination), (other_editor, second_destination)):
-        attempt = await service.claim_due(DUE)
-        assert isinstance(attempt, DeliveryAttempt)
-        assert (attempt.editor_id, attempt.channel_id) == (editor_id, destination.id)
-        result = await service.finish_delivery(
-            attempt, DeliveryOutcome(DeliveryKind.SENT, DeliveryReceipt(destination.id, 12, DUE)), DUE,
-        )
-        assert result.release.status == ReleaseStatus.PUBLISHED
-    assert await service.claim_due(DUE) is None
-
-
-@pytest.mark.parametrize("reconnect", [False, True])
-async def test_connection_change_cancels_old_jobs_without_retargeting(repository, reconnect):
-    _, first = await ready(repository)
-    _, second = await ready(repository, editor_id=EDITOR + 1)
-    service = PostgresPublicationRepository(repository[1], None)
-    destination = ChannelDestination(CHANNEL, "Первый канал")
-    other_destination = ChannelDestination(CHANNEL - 1, "Второй канал")
-    assert await service.connect_destination(EDITOR, destination)
-    assert await service.connect_destination(EDITOR + 1, other_destination)
-    planned = (await personal_schedule(service, first, CHANNEL)).card
-    assert (await personal_schedule(service, second, other_destination.id)).applied
-    if reconnect:
-        assert await service.disconnect_destination(EDITOR, CHANNEL)
-        assert await service.connect_destination(EDITOR, destination)
-    else:
-        assert await service.connect_destination(EDITOR, ChannelDestination(CHANNEL - 2, "Новый канал"))
-    old = await service.get_card(EDITOR, first.draft_number)
-    assert old.release.channel_id == CHANNEL
-    assert old.release.status == ReleaseStatus.CANCELLED
-    assert old.release.revision > planned.release.revision and old.release.error
-    current = await service.get_destination(EDITOR)
-    assert not (await personal_schedule(service, old, current.id)).applied
-    assert not (await personal_schedule(service, planned, current.id)).applied
-    attempt = await service.claim_due(DUE)
-    assert attempt.editor_id == EDITOR + 1 and attempt.channel_id == other_destination.id
-    assert await service.claim_due(DUE) is None
-
-
-async def test_disconnect_waits_for_delivery_outcome_and_reconcile_uses_old_channel(repository):
-    _, first = await ready(repository)
-    service = PostgresPublicationRepository(repository[1], None)
-    assert await service.connect_destination(EDITOR, ChannelDestination(CHANNEL, "Первый канал"))
-    await personal_schedule(service, first, CHANNEL)
-    attempt = await service.claim_due(DUE)
-    assert not await service.disconnect_destination(EDITOR, CHANNEL)
-    assert not await service.connect_destination(EDITOR, ChannelDestination(CHANNEL - 1, "Другой"))
-    unknown = await service.finish_delivery(attempt, DeliveryOutcome(DeliveryKind.UNKNOWN), DUE)
-    assert await service.disconnect_destination(EDITOR, CHANNEL)
-    assert await service.connect_destination(EDITOR, ChannelDestination(CHANNEL - 1, "Другой"))
-    assert not (await service.reconcile(
-        EDITOR, first.draft_number, unknown.release.revision, DeliveryReceipt(CHANNEL - 1, 4, DUE), "Пост",
-    )).applied
-    outcome = await service.reconcile(
-        EDITOR, first.draft_number, unknown.release.revision, DeliveryReceipt(CHANNEL, 4, DUE), "Пост",
-    )
-    assert outcome.applied and outcome.card.release.status == ReleaseStatus.PUBLISHED
-
-
-async def test_personal_release_requires_current_version_and_channel_on_retry(repository):
-    _, first = await ready(repository)
-    service = PostgresPublicationRepository(repository[1], None)
-    assert await service.connect_destination(EDITOR, ChannelDestination(CHANNEL, "Канал"))
-    assert (await personal_schedule(service, first, CHANNEL)).applied
-    edited = await service.edit(EDITOR, first.draft_number, first.version.id, "Новый текст")
-    failure = await service.claim_due(DUE)
-    assert failure.release.status == ReleaseStatus.FAILED
-    assert failure.version == edited.card.version and failure.release.error
-    args = (EDITOR, first.draft_number, failure.version.id, failure.release.revision, DUE)
-    assert not (await service.retry(*args)).applied
-    assert not (await service.retry(*args, channel_id=CHANNEL - 1)).applied
-    assert (await service.retry(*args, channel_id=CHANNEL)).applied
-    attempt = await service.claim_due(DUE)
-    assert attempt.version_id == failure.version.id and attempt.text == "Новый текст"
-
-
-async def test_fixed_and_personal_releases_do_not_share_queues(repository):
-    fixed, first = await ready(repository)
-    _, second = await ready(repository)
-    personal = PostgresPublicationRepository(repository[1], None)
-    assert await personal.connect_destination(EDITOR, ChannelDestination(CHANNEL, "Канал"))
-    assert (await schedule(fixed, first)).applied
-    assert not (await personal_schedule(personal, first, CHANNEL)).applied
-    assert (await personal_schedule(personal, second, CHANNEL)).applied
-    assert not (await schedule(fixed, second)).applied
-    legacy_attempt = await fixed.claim_due(DUE)
-    assert legacy_attempt.draft_number == first.draft_number
-    assert await fixed.claim_due(DUE) is None
-    personal_attempt = await personal.claim_due(DUE)
-    assert personal_attempt.draft_number == second.draft_number
-    assert await personal.claim_due(DUE) is None
-
-
-async def test_two_editors_cannot_connect_the_same_channel_concurrently(repository):
-    service = PostgresPublicationRepository(repository[1], None)
-    destination = ChannelDestination(CHANNEL, "Канал")
-    editors = (EDITOR, EDITOR + 1)
-    results = await asyncio.gather(*(service.connect_destination(editor, destination) for editor in editors))
-    assert sum(results) == 1
-    for editor, connected in zip(editors, results, strict=True):
-        assert await service.get_destination(editor) == (destination if connected else None)
-
-
-async def test_personal_disconnect_and_claim_have_one_winner(repository):
-    _, card = await ready(repository)
-    service = PostgresPublicationRepository(repository[1], None)
-    assert await service.connect_destination(EDITOR, ChannelDestination(CHANNEL, "Канал"))
-    assert (await personal_schedule(service, card, CHANNEL)).applied
-    attempt, disconnected = await asyncio.gather(
-        service.claim_due(DUE), service.disconnect_destination(EDITOR, CHANNEL),
-    )
-    saved = await service.get_card(EDITOR, card.draft_number)
-    if disconnected:
-        assert attempt is None
-        assert saved.release.status == ReleaseStatus.CANCELLED
-        assert await service.get_destination(EDITOR) is None
-    else:
-        assert isinstance(attempt, DeliveryAttempt)
-        assert saved.release.status == ReleaseStatus.SENDING
-        assert await service.get_destination(EDITOR) is not None

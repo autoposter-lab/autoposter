@@ -138,28 +138,6 @@ def _actions(card: ReleaseCard) -> dict[ReleaseOperation, str]:
     return actions
 
 
-def _available_actions(
-    card: ReleaseCard, destination: ChannelDestination | None, *, dynamic: bool,
-) -> dict[ReleaseOperation, str]:
-    actions = _actions(card)
-    if dynamic and (destination is None or card.release is not None and card.release.channel_id != destination.id):
-        actions.pop(ReleaseOperation.SCHEDULE, None)
-        actions.pop(ReleaseOperation.RETRY, None)
-    return actions
-
-
-def _target_channel(card: ReleaseCard, destination: ChannelDestination | None, *, dynamic: bool) -> int:
-    if dynamic and card.release is not None:
-        return card.release.channel_id
-    return destination.id if destination is not None else 0
-
-
-def _channel_label(destination: ChannelDestination | None, channel_id: int) -> str:
-    if destination is not None and destination.id == channel_id:
-        return f"«{destination.title}» ({channel_id})"
-    return f"({channel_id})"
-
-
 def _local_time(moment: datetime, zone: str, *, seconds: bool = False) -> str:
     precision = "seconds" if seconds else "minutes"
     return f"{moment.astimezone(ZoneInfo(zone)).isoformat(sep=' ', timespec=precision)} ({zone})"
@@ -170,11 +148,7 @@ def _release_summary(card: ReleaseCard) -> str:
     if release is None:
         return "Выпуск без расписания."
 
-    lines = [
-        f"Выпуск. {RELEASE_STATUS[release.status]}.",
-        f"Канал {release.channel_id}.",
-        f"Срок {_local_time(release.scheduled_at, release.zone)}.",
-    ]
+    lines = [f"Выпуск. {RELEASE_STATUS[release.status]}.", f"Срок {_local_time(release.scheduled_at, release.zone)}."]
     if release.retry_at is not None:
         lines.append(f"Повтор не раньше {_local_time(release.retry_at, release.zone, seconds=True)}.")
     if release.error:
@@ -192,28 +166,23 @@ def _release_summary(card: ReleaseCard) -> str:
 
 
 async def _show_card(
-    bot: Bot, editor_id: int, card: ReleaseCard | None, destination: ChannelDestination | None,
-    *, dynamic: bool = False,
+    bot: Bot, editor_id: int, card: ReleaseCard | None, destination: ChannelDestination,
 ) -> None:
     if card is None:
         await send_chunks(bot, editor_id, MISSING_RELEASE)
         return
 
-    target = _target_channel(card, destination, dynamic=dynamic)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [_button(label, action, card, channel_id=target)]
-        for action, label in _available_actions(card, destination, dynamic=dynamic).items()
+        [_button(label, action, card, channel_id=destination.id)] for action, label in _actions(card).items()
     ])
     version = card.version
     topic = shorten(" ".join(card.topic.split()), 180)
     lines = [
         f"Черновик №{card.draft_number}. {topic}",
         f"Версия №{version.number}. {REVIEW_STATUS[version.review]}.",
-        f"Канал {_channel_label(destination, target)}." if target else "Канал пока не подключён. Открой /channels.",
+        f"Канал «{destination.title}» ({destination.id}).",
         _release_summary(card),
     ]
-    if dynamic and target and (destination is None or destination.id != target):
-        lines.append("Для этого выпуска канал отключён или изменился. Для нового канала создай новый черновик.")
     if version.review_error:
         lines.append(version.review_error)
     await send_chunks(bot, editor_id, "\n".join(lines), keyboard)
@@ -245,38 +214,21 @@ async def notify_release(bot: Bot, card: ReleaseCard) -> None:
     )
 
 
-def register_release_handlers(router: Router, service: PublicationService, destination: ChannelDestination | None) -> None:
-    dynamic = destination is None
-
-    async def current_destination(editor_id: int) -> ChannelDestination | None:
-        return await service.get_destination(editor_id) if dynamic else destination
-
-    async def show_card(bot: Bot, editor_id: int, card: ReleaseCard | None) -> None:
-        await _show_card(bot, editor_id, card, await current_destination(editor_id), dynamic=dynamic)
-
+def register_release_handlers(router: Router, service: PublicationService, destination: ChannelDestination) -> None:
     async def current_form(message: Message, state: FSMContext) -> dict | None:
         data = await state.get_data()
-        form = await state.get_state()
-        if dynamic and form in {ReleaseForm.edit.state, ReleaseForm.reconcile.state}:
-            return data
-        try:
-            active = await current_destination(message.chat.id)
-        except Exception as error:
-            logger.warning("publication_destination_failed error=%s", type(error).__name__)
-            await message.answer(TEMPORARY_ERROR, parse_mode=None)
-            return None
-        if active is None or data.get("publication_channel") != active.id:
+        if data.get("publication_channel") != destination.id:
             await message.answer(
                 "Канал изменился. Закрой форму командой /cancel и открой карточку через /release.", parse_mode=None,
             )
             return None
-        return {**data, "channel_title": active.title}
+        return data
 
     async def show_change(bot: Bot, editor_id: int, change: ReleaseChange) -> None:
         if change.reason:
             await send_chunks(bot, editor_id, change.reason)
         if change.card is not None or not change.reason:
-            await show_card(bot, editor_id, change.card)
+            await _show_card(bot, editor_id, change.card, destination)
 
     @router.message(Command("release"))
     async def open_release(message: Message, command: CommandObject) -> None:
@@ -287,13 +239,17 @@ def register_release_handlers(router: Router, service: PublicationService, desti
             return
         try:
             if argument:
-                await show_card(message.bot, editor_id, await service.get_card(editor_id, int(argument)))
+                card = await service.get_card(editor_id, int(argument))
             else:
-                await _show_list(message.bot, editor_id, await service.list_cards(editor_id))
+                cards = await service.list_cards(editor_id)
         except Exception as error:
             logger.warning("release_open_failed error=%s", type(error).__name__)
             await message.answer(TEMPORARY_ERROR, parse_mode=None)
             return
+        if argument:
+            await _show_card(message.bot, editor_id, card, destination)
+        else:
+            await _show_list(message.bot, editor_id, cards)
 
     @router.callback_query(ReleaseAction.filter())
     async def release_action(callback: CallbackQuery, callback_data: ReleaseAction, state: FSMContext) -> None:
@@ -301,33 +257,24 @@ def register_release_handlers(router: Router, service: PublicationService, desti
             await callback.answer()
         bot, editor_id = callback.bot, callback.from_user.id
         operation = callback_data.operation
-        if not dynamic and operation != ReleaseOperation.OPEN and callback_data.channel_id != destination.id:
+        if operation != ReleaseOperation.OPEN and callback_data.channel_id != destination.id:
             await send_chunks(bot, editor_id, STALE_DESTINATION)
             return
         number, version, revision = callback_data.number, callback_data.version, callback_data.revision
         try:
-            active = await current_destination(editor_id)
             card = await service.get_card(editor_id, number)
             if card is None or operation == ReleaseOperation.OPEN:
-                await _show_card(bot, editor_id, card, active, dynamic=dynamic)
+                await _show_card(bot, editor_id, card, destination)
                 return
-            target = _target_channel(card, active, dynamic=dynamic)
-            if callback_data.channel_id != target:
-                await send_chunks(bot, editor_id, STALE_DESTINATION)
-                return
-            if (
-                version != card.version.id or revision != _revision(card)
-                or operation not in _available_actions(card, active, dynamic=dynamic)
-            ):
+            if version != card.version.id or revision != _revision(card) or operation not in _actions(card):
                 await send_chunks(bot, editor_id, STALE_RELEASE)
-                await _show_card(bot, editor_id, card, active, dynamic=dynamic)
+                await _show_card(bot, editor_id, card, destination)
                 return
             if operation == ReleaseOperation.CANCEL:
                 await show_change(bot, editor_id, await service.cancel(editor_id, number, version, revision))
                 return
             if operation == ReleaseOperation.RETRY:
-                kwargs = {"channel_id": target} if dynamic else {}
-                change = await service.retry(editor_id, number, version, revision, datetime.now(UTC), **kwargs)
+                change = await service.retry(editor_id, number, version, revision, datetime.now(UTC))
                 await show_change(bot, editor_id, change)
                 return
         except Exception as error:
@@ -339,8 +286,7 @@ def register_release_handlers(router: Router, service: PublicationService, desti
             await send_chunks(bot, editor_id, ACTIVE_FORM)
             return
         data = {
-            "publication_draft": number, "publication_channel": target,
-            "publication_channel_label": _channel_label(active, target),
+            "publication_draft": number, "publication_channel": destination.id,
             "version": version, "revision": revision, "form": uuid4().hex,
         }
         await state.set_data(data)
@@ -354,7 +300,7 @@ def register_release_handlers(router: Router, service: PublicationService, desti
             await state.set_state(ReleaseForm.reconcile)
             await send_chunks(
                 bot, editor_id,
-                f"Открой канал {data['publication_channel_label']} и найди выпущенный пост. "
+                f"Открой канал «{destination.title}» ({destination.id}) и найди выпущенный пост. "
                 "Перешли сюда оригинальное текстовое сообщение с указанием канала. "
                 "Если поиск не дал результата, закрой форму через /cancel.",
             )
@@ -380,8 +326,7 @@ def register_release_handlers(router: Router, service: PublicationService, desti
 
     @router.message(StateFilter(ReleaseForm.time))
     async def enter_time(message: Message, state: FSMContext) -> None:
-        data = await current_form(message, state)
-        if data is None:
+        if await current_form(message, state) is None:
             return
         try:
             when, zone = parse_local_time(message.text or "")
@@ -392,16 +337,15 @@ def register_release_handlers(router: Router, service: PublicationService, desti
             await message.answer("Укажи время в будущем.", parse_mode=None)
             return
 
-        await state.update_data(when=when.isoformat(), zone=zone)
-        channel_id = data["publication_channel"]
+        data = await state.update_data(when=when.isoformat(), zone=zone)
         await state.set_state(ReleaseForm.confirmation)
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
             text="Подтвердить время",
-            callback_data=ConfirmReleaseTime(form=data["form"], channel_id=channel_id).pack(),
+            callback_data=ConfirmReleaseTime(form=data["form"], channel_id=destination.id).pack(),
         )]])
         await send_chunks(
             message.bot, message.chat.id,
-            f"Выпуск черновика №{data['publication_draft']}.\nКанал «{data['channel_title']}» ({channel_id})."
+            f"Выпуск черновика №{data['publication_draft']}.\nКанал «{destination.title}» ({destination.id})."
             f"\nСрок {_local_time(when, zone)}.\nПодтверди время или отправь /cancel.",
             keyboard,
         )
@@ -417,26 +361,18 @@ def register_release_handlers(router: Router, service: PublicationService, desti
             await callback.answer()
         bot, editor_id = callback.bot, callback.from_user.id
         data = await state.get_data()
-        try:
-            active = await current_destination(editor_id)
-        except Exception as error:
-            logger.warning("publication_destination_failed error=%s", type(error).__name__)
-            await send_chunks(bot, editor_id, TEMPORARY_ERROR)
-            return
         if (
-            active is None
-            or callback_data.channel_id != active.id
-            or data.get("publication_channel") != active.id
+            callback_data.channel_id != destination.id
+            or data.get("publication_channel") != destination.id
             or data.get("form") != callback_data.form
             or await state.get_state() != ReleaseForm.confirmation.state
         ):
             await send_chunks(bot, editor_id, "Это подтверждение устарело. Открой карточку через /release.")
             return
         try:
-            kwargs = {"channel_id": callback_data.channel_id} if dynamic else {}
             change = await service.schedule(
                 editor_id, data["publication_draft"], data["version"], data["revision"],
-                datetime.fromisoformat(data["when"]), data["zone"], datetime.now(UTC), **kwargs,
+                datetime.fromisoformat(data["when"]), data["zone"], datetime.now(UTC),
             )
         except Exception as error:
             logger.warning("release_schedule_failed error=%s", type(error).__name__)
@@ -456,8 +392,8 @@ def register_release_handlers(router: Router, service: PublicationService, desti
                 "Перешли оригинальный текстовый пост из канала с указанием источника.", parse_mode=None,
             )
             return
-        if origin.chat.id != data["publication_channel"]:
-            await message.answer(f"Перешли пост из канала {data['publication_channel_label']}.", parse_mode=None)
+        if origin.chat.id != destination.id:
+            await message.answer(f"Перешли пост из канала «{destination.title}» ({destination.id}).", parse_mode=None)
             return
         editor_id = message.chat.id
         receipt = DeliveryReceipt(origin.chat.id, origin.message_id, origin.date)

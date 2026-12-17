@@ -21,7 +21,7 @@ from aiogram.exceptions import (
 )
 from aiogram.methods import SendMessage
 from aiogram.methods.base import TelegramMethod, TelegramType
-from aiogram.types import ChatFullInfo, ChatMemberAdministrator, ChatMemberOwner, LinkPreviewOptions, Message
+from aiogram.types import ChatFullInfo, ChatMemberAdministrator, LinkPreviewOptions, Message
 from aiohttp import ClientError, ClientTimeout
 
 from src.application.publication_models import (
@@ -39,16 +39,12 @@ _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class PublicationSession(AiohttpSession):
-    def __init__(self, *, channel_id: int | None, proxy: str | None = None) -> None:
+    def __init__(self, *, channel_id: int, proxy: str | None = None) -> None:
         super().__init__(proxy=proxy)
         self._channel_id = channel_id
 
     def _is_publication(self, method: TelegramMethod[TelegramType]) -> bool:
-        if not isinstance(method, SendMessage):
-            return False
-        if self._channel_id is None:
-            return type(method.chat_id) is int and method.chat_id < 0
-        return method.chat_id == self._channel_id
+        return isinstance(method, SendMessage) and method.chat_id == self._channel_id
 
     async def make_request(
         self,
@@ -114,23 +110,15 @@ class PublicationSession(AiohttpSession):
 class TelegramPublisher:
     """Использует PublicationSession для проверки HTTP-статуса перед разрешением повтора."""
 
-    def __init__(self, bot: Bot, channel_id: int | None, *, timeout: float = 15) -> None:
+    def __init__(self, bot: Bot, channel_id: int, *, timeout: float = 15) -> None:
         self._bot = bot
-        self._dynamic = channel_id is None
         self._channel_id = channel_id if type(channel_id) is int and channel_id < 0 else None
         self._timeout = timeout
 
-    async def verify_destination(
-        self, channel_id: int | None = None, *, editor_id: int | None = None,
-    ) -> ChannelDestination:
-        if not self._dynamic:
-            if channel_id is not None and channel_id != self._channel_id:
-                raise DestinationError('Канал выпуска не совпадает с настроенным каналом.')
-            channel_id = self._channel_id
-        if type(channel_id) is not int or channel_id >= 0:
+    async def verify_destination(self) -> ChannelDestination:
+        channel_id = self._channel_id
+        if channel_id is None:
             raise DestinationError('Укажите числовой идентификатор канала Telegram.')
-        if editor_id is not None and (type(editor_id) is not int or editor_id <= 0):
-            raise DestinationError('Не удалось определить владельца канала.')
 
         try:
             chat = await self._bot.get_chat(channel_id, request_timeout=self._timeout)
@@ -158,31 +146,11 @@ class TelegramPublisher:
         ):
             raise DestinationError('Боту нужны права администратора на публикацию сообщений в канале.')
 
-        if editor_id is not None:
-            try:
-                owner = await self._bot.get_chat_member(
-                    channel_id, editor_id, request_timeout=self._timeout,
-                )
-            except _TELEGRAM_ERRORS:
-                raise DestinationError('Не удалось проверить владельца канала в Telegram.') from None
-            if (
-                not isinstance(owner, ChatMemberOwner)
-                or owner.user.id != editor_id
-                or owner.user.is_bot
-            ):
-                raise DestinationError('Подключить канал и публиковать в нём может его владелец.')
-
         return ChannelDestination(channel_id, chat.title)
 
     async def deliver(self, attempt: DeliveryAttempt) -> DeliveryOutcome:
-        channel_id = attempt.channel_id
-        if self._dynamic:
-            try:
-                # Права могли измениться с момента подключения или назначения выпуска.
-                await self.verify_destination(channel_id, editor_id=attempt.editor_id)
-            except DestinationError as error:
-                return DeliveryOutcome(DeliveryKind.REJECTED, reason=str(error))
-        elif self._channel_id is None or channel_id != self._channel_id:
+        channel_id = self._channel_id
+        if channel_id is None or attempt.channel_id != channel_id:
             return DeliveryOutcome(DeliveryKind.REJECTED, reason='Канал выпуска не совпадает с настроенным каналом.')
 
         try:

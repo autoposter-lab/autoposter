@@ -208,15 +208,11 @@ async def _show_post(
     await show_grounding_report(bot, editor_id, job)
 
 
-async def notify_series_result(
-    bot: Bot, job: DraftJob, series_id: UUID, number: int, *, publication_enabled: bool = False,
-) -> None:
+async def notify_series_result(bot: Bot, job: DraftJob, series_id: UUID, number: int) -> None:
     message = f"Серия, позиция №{number}. {STATUS_TEXT[job.status]}"
     rows = [[_button("Открыть серию", series_id)]]
     if job.status == JobStatus.READY or job.status in RETRYABLE_STATUSES:
         rows[0].append(_button(f"Открыть {number}", series_id, SeriesOperation.OPEN, number))
-    if publication_enabled and job.status == JobStatus.READY and job.draft_number is not None:
-        rows.append([open_release_button(job.draft_number)])
     await send_chunks(bot, job.editor_id, message, InlineKeyboardMarkup(inline_keyboard=rows))
 
 
