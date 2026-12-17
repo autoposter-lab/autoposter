@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -38,6 +38,7 @@ class Settings(DatabaseSettings):
     telegram_bot_token: SecretStr
     telegram_proxy_url: str | None = None
     telegram_test_channel_id: int | None = Field(default=None, lt=0)
+    telegram_personal_channels: bool = False
     telegram_publication_timeout_seconds: float = Field(default=15, gt=0, allow_inf_nan=False)
     telegram_publication_poll_seconds: float = Field(default=1, gt=0, allow_inf_nan=False)
     telegram_editor_ids: frozenset[int] = Field(min_length=1)
@@ -50,6 +51,12 @@ class Settings(DatabaseSettings):
         gt=0,
         validation_alias=AliasChoices("OPENAI_CONTEXT_TOKENS", "OPENAI_GROUNDED_CONTEXT_TOKENS"),
     )
+
+    @model_validator(mode="after")
+    def validate_publication_mode(self) -> "Settings":
+        if self.telegram_personal_channels and self.telegram_test_channel_id is not None:
+            raise ValueError("Для личных каналов оставь TELEGRAM_TEST_CHANNEL_ID пустым.")
+        return self
 
     @field_validator("telegram_test_channel_id", mode="before")
     @classmethod

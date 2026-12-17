@@ -59,19 +59,21 @@ async def run(settings: Settings) -> None:
     try:
         repository = PostgresDraftRepository(engine)
         channel_id = settings.telegram_test_channel_id
+        personal_channels = settings.telegram_personal_channels
+        publication_enabled = personal_channels or channel_id is not None
         proxy = settings.telegram_proxy_url or None
         session = (
             PublicationSession(channel_id=channel_id, proxy=proxy)
-            if channel_id is not None else AiohttpSession(proxy=proxy)
+            if publication_enabled else AiohttpSession(proxy=proxy)
         )
         if settings.polling_health_file is not None:
             track_polling(session, settings.polling_health_file)
 
         bot = Bot(token=settings.telegram_bot_token.get_secret_value(), session=session)
-        publications = PostgresPublicationRepository(engine, channel_id) if channel_id is not None else None
+        publications = PostgresPublicationRepository(engine, channel_id) if publication_enabled else None
         publisher = (
             TelegramPublisher(bot, channel_id, timeout=settings.telegram_publication_timeout_seconds)
-            if channel_id is not None else None
+            if publication_enabled else None
         )
         async with bot, AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
@@ -79,7 +81,7 @@ async def run(settings: Settings) -> None:
             max_retries=0,
             http_client=DefaultAsyncHttpxClient(proxy=settings.openai_proxy_url or None),
         ) as client:
-            destination = await publisher.verify_destination() if publisher is not None else None
+            destination = await publisher.verify_destination() if publisher is not None and not personal_channels else None
             dispatcher = Dispatcher(storage=MemoryStorage())
             dispatcher.include_router(build_router(
                 DraftService(repository),
@@ -87,6 +89,7 @@ async def run(settings: Settings) -> None:
                 series_service=repository,
                 publication_service=publications,
                 destination=destination,
+                destination_verifier=publisher if personal_channels else None,
             ))
 
             generator = OpenAIDraftGenerator(
@@ -98,7 +101,7 @@ async def run(settings: Settings) -> None:
             worker = DraftWorker(
                 repository,
                 generator,
-                partial(notify_result, bot),
+                partial(notify_result, bot, publication_enabled=publication_enabled),
                 prompt_version=PROMPT_VERSION,
                 model_name=settings.openai_model,
                 series_prompt_version=SERIES_PROMPT_VERSION,
@@ -137,7 +140,10 @@ def main() -> None:
     try:
         settings = Settings()
     except ValidationError as error:
-        fields = ", ".join(sorted({str(item["loc"][0]).upper() for item in error.errors()}))
+        fields = ", ".join(sorted({
+            str(item["loc"][0]).upper() if item["loc"] else "РЕЖИМ ПУБЛИКАЦИИ"
+            for item in error.errors()
+        }))
         raise SystemExit(f"Проверь настройки: {fields}. Пример есть в .env.example.") from None
     except SettingsError:
         raise SystemExit("Проверь формат переменных окружения по .env.example.") from None

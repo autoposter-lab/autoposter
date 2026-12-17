@@ -71,10 +71,19 @@ class HttpTransport:
 
 @pytest.fixture
 def telegram(monkeypatch):
+    return make_telegram(monkeypatch, CHANNEL_ID)
+
+
+@pytest.fixture
+def dynamic_telegram(monkeypatch):
+    return make_telegram(monkeypatch, None)
+
+
+def make_telegram(monkeypatch, channel_id):
     from src.integrations.telegram.publication import PublicationSession, TelegramPublisher
 
     transport = HttpTransport()
-    session = PublicationSession(channel_id=CHANNEL_ID)
+    session = PublicationSession(channel_id=channel_id)
     monkeypatch.setattr(session, 'create_session', transport.create_session)
     bot = Bot(
         TOKEN,
@@ -85,7 +94,7 @@ def telegram(monkeypatch):
             link_preview_is_disabled=False,
         ),
     )
-    return bot, TelegramPublisher(bot, CHANNEL_ID, timeout=1.5), transport
+    return bot, TelegramPublisher(bot, channel_id, timeout=1.5), transport
 
 
 def channel_data(**fields):
@@ -126,6 +135,119 @@ def admin_data(**fields):
         'can_post_messages': True,
         **fields,
     }
+
+
+def owner_data(editor_id=ATTEMPT.editor_id, **fields):
+    return {
+        'status': 'creator',
+        'user': {'id': editor_id, 'is_bot': False, 'first_name': 'Владелец'},
+        'is_anonymous': False,
+        **fields,
+    }
+
+
+def verified_channel(transport, channel_id, editor_id):
+    transport.result(channel_data(id=channel_id))
+    transport.result(admin_data())
+    transport.result(owner_data(editor_id))
+
+
+async def test_dynamic_probe_verifies_owner_and_bot_rights(dynamic_telegram):
+    _, publisher, transport = dynamic_telegram
+    channel_id = CHANNEL_ID - 1
+    verified_channel(transport, channel_id, ATTEMPT.editor_id)
+
+    assert await publisher.verify_destination(channel_id, editor_id=ATTEMPT.editor_id) == ChannelDestination(
+        channel_id, 'Тестовый канал',
+    )
+    assert transport.requests == [
+        ('getChat', {'chat_id': str(channel_id)}, 1.5),
+        ('getChatMember', {'chat_id': str(channel_id), 'user_id': '42'}, 1.5),
+        ('getChatMember', {'chat_id': str(channel_id), 'user_id': str(ATTEMPT.editor_id)}, 1.5),
+    ]
+
+
+@pytest.mark.parametrize(
+    'member',
+    [
+        owner_data(3),
+        owner_data(user={'id': ATTEMPT.editor_id, 'is_bot': True, 'first_name': 'Бот'}),
+        admin_data(user={'id': ATTEMPT.editor_id, 'is_bot': False, 'first_name': 'Редактор'}),
+    ],
+)
+async def test_dynamic_delivery_rejects_non_owner_before_sending(dynamic_telegram, member):
+    _, publisher, transport = dynamic_telegram
+    transport.result(channel_data())
+    transport.result(admin_data())
+    transport.result(member)
+
+    outcome = await publisher.deliver(ATTEMPT)
+
+    assert outcome.kind == DeliveryKind.REJECTED
+    assert outcome.receipt is None
+    assert [name for name, _, _ in transport.requests] == ['getChat', 'getChatMember', 'getChatMember']
+
+
+async def test_dynamic_delivery_stops_if_bot_loses_posting_rights(dynamic_telegram):
+    _, publisher, transport = dynamic_telegram
+    transport.result(channel_data())
+    transport.result(admin_data(can_post_messages=False))
+
+    outcome = await publisher.deliver(ATTEMPT)
+
+    assert outcome.kind == DeliveryKind.REJECTED
+    assert [name for name, _, _ in transport.requests] == ['getChat', 'getChatMember']
+
+
+@pytest.mark.parametrize('channel_id', [0, 123, True, '123', None])
+async def test_dynamic_delivery_rejects_invalid_channel_id_without_network_requests(dynamic_telegram, channel_id):
+    _, publisher, transport = dynamic_telegram
+
+    outcome = await publisher.deliver(replace(ATTEMPT, channel_id=channel_id))
+
+    assert outcome.kind == DeliveryKind.REJECTED
+    assert transport.requests == []
+
+
+async def test_dynamic_delivery_uses_each_attempt_channel_and_checks_its_owner(dynamic_telegram):
+    _, publisher, transport = dynamic_telegram
+    destinations = [(CHANNEL_ID, ATTEMPT.editor_id), (CHANNEL_ID - 1, ATTEMPT.editor_id + 1)]
+    for channel_id, editor_id in destinations:
+        verified_channel(transport, channel_id, editor_id)
+        transport.result({
+            'message_id': 19,
+            'date': 1_700_000_000,
+            'chat': {'id': channel_id, 'type': 'channel'},
+            'text': DRAFT_TEXT,
+        })
+
+        outcome = await publisher.deliver(replace(ATTEMPT, channel_id=channel_id, editor_id=editor_id))
+
+        assert outcome.kind == DeliveryKind.SENT
+        assert outcome.receipt.channel_id == channel_id
+
+    assert [(payload['chat_id'], payload['user_id']) for name, payload, _ in transport.requests
+            if name == 'getChatMember'] == [
+        (str(CHANNEL_ID), '42'),
+        (str(CHANNEL_ID), str(ATTEMPT.editor_id)),
+        (str(CHANNEL_ID - 1), '42'),
+        (str(CHANNEL_ID - 1), str(ATTEMPT.editor_id + 1)),
+    ]
+    assert [payload['chat_id'] for name, payload, _ in transport.requests if name == 'sendMessage'] == [
+        str(CHANNEL_ID), str(CHANNEL_ID - 1),
+    ]
+
+
+@pytest.mark.parametrize('channel_id', [CHANNEL_ID, CHANNEL_ID - 1])
+async def test_dynamic_delivery_does_not_follow_redirects_for_any_channel(dynamic_telegram, channel_id):
+    _, publisher, transport = dynamic_telegram
+    verified_channel(transport, channel_id, ATTEMPT.editor_id)
+    transport.responses.append((307, {'ok': False}, 'https://redirect.example.test/sendMessage'))
+
+    outcome = await publisher.deliver(replace(ATTEMPT, channel_id=channel_id))
+
+    assert outcome.kind == DeliveryKind.UNKNOWN
+    assert [name for name, _, _ in transport.requests] == ['getChat', 'getChatMember', 'getChatMember', 'sendMessage']
 
 
 async def test_probe_verifies_configured_channel_and_bots_posting_rights(telegram):

@@ -10,6 +10,7 @@ from src.application.grounding import has_supported_claims, validate_evidence
 from src.application.grounding_models import GroundingReport
 from src.application.models import DraftRequest, GenerationError
 from src.application.publication_models import (
+    ChannelDestination,
     DeliveryAttempt,
     DeliveryKind,
     DeliveryOutcome,
@@ -26,20 +27,30 @@ logger = logging.getLogger(__name__)
 
 
 class PublicationService(Protocol):
+    async def get_destination(self, editor_id: int) -> ChannelDestination | None: ...
+    async def connect_destination(self, editor_id: int, destination: ChannelDestination) -> bool: ...
+    async def disconnect_destination(self, editor_id: int, channel_id: int) -> bool: ...
     async def list_cards(self, editor_id: int) -> list[ReleaseCard]: ...
     async def get_card(self, editor_id: int, draft_number: int) -> ReleaseCard | None: ...
     async def edit(self, editor_id: int, draft_number: int, version_id: int, text: str) -> ReleaseChange: ...
     async def schedule(
         self, editor_id: int, draft_number: int, version_id: int, revision: int,
-        when: datetime, zone: str, now: datetime,
+        when: datetime, zone: str, now: datetime, *, channel_id: int | None = None,
     ) -> ReleaseChange: ...
     async def cancel(self, editor_id: int, draft_number: int, version_id: int, revision: int) -> ReleaseChange: ...
     async def retry(
         self, editor_id: int, draft_number: int, version_id: int, revision: int, now: datetime,
+        *, channel_id: int | None = None,
     ) -> ReleaseChange: ...
     async def reconcile(
         self, editor_id: int, draft_number: int, revision: int, receipt: DeliveryReceipt, text: str,
     ) -> ReleaseChange: ...
+
+
+class DestinationVerifier(Protocol):
+    async def verify_destination(
+        self, channel_id: int | None = None, *, editor_id: int | None = None,
+    ) -> ChannelDestination: ...
 
 
 class PublicationQueue(Protocol):
