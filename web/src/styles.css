@@ -77,3 +77,7 @@ nav button[aria-pressed=true] { color: var(--tg-theme-button-text-color, white);
 .quick { border-block: 1px solid var(--line); font-size: 15px }
 .time { justify-content: center; gap: 10px }
 .time select { padding: 8px; border: 1px solid var(--line); border-radius: 10px; font-size: 21px; background: var(--paper); color: var(--ink) }
+summary { color: var(--accent); cursor: pointer; margin-block: 12px }
+ol { padding-left: 22px }
+input[type=file] { max-width: 100%; color: var(--muted) }
+input::file-selector-button { border: 0; border-radius: 10px; padding: 12px; color: var(--tg-theme-button-text-color, white); background: var(--accent) }

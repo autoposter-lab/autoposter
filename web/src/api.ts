@@ -31,7 +31,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     const response = await fetch('/api' + path, {
       method,
       headers: { Authorization: 'tma ' + data, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: body instanceof File ? body : JSON.stringify(body),
       redirect: 'error',
       cache: 'no-store',
       signal: AbortSignal.timeout(60000),

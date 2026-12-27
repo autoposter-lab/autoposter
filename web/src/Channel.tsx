@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Spinner } from '@telegram-apps/telegram-ui'
 import { Radio } from 'lucide-react'
 import { api } from './api'
+import { Archive } from './Archive'
 
 type ChannelState = {
   name: string | null
@@ -10,7 +11,7 @@ type ChannelState = {
 }
 
 export function Channel() {
-  const { data: channel, error } = useQuery({
+  const { data: channel, error, refetch } = useQuery({
     queryKey: ['channel'],
     queryFn: () => api<ChannelState>('/channel'),
   })
@@ -25,5 +26,6 @@ export function Channel() {
           Нажмите «Подключить канал» в чате с ботом.</p>}
       <p>Сменить канал можно только через /reset. Команда удалит все ваши данные из Autoposter.</p>
     </section>
+    <Archive bound={Boolean(channel.name)} refresh={refetch} />
   </>
 }
