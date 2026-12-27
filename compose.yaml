@@ -22,5 +22,18 @@ services:
         condition: service_healthy
     command: sh -c 'alembic upgrade head && exec uvicorn src.main:app --host 0.0.0.0 --no-access-log'
     ports: ["127.0.0.1:8088:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      retries: 20
+  worker:
+    image: autoposter-mvp-web
+    command: python -m src.worker
+    env_file: .env.mvp
+    environment:
+      AP_DATABASE_URL: postgresql+psycopg://postgres:local@db/mvp
+    depends_on:
+      web:
+        condition: service_healthy
 volumes:
   data:
