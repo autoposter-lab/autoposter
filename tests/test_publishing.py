@@ -324,3 +324,36 @@ async def test_scheduled_release(db, bot, dialog, clock, outcome):
             ] == "Тест"
     else:
         bot.send_rich_message.assert_not_awaited()
+
+
+async def test_calendar_only_submits_to_original_topic(db, bot, dialog, clock):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog)
+        await press(c, bot, dialog, f"plan:{d['preview']}")
+        token = (await load(c, dialog))["preview"]
+        button = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        assert button.web_app.url.endswith(f"?calendar={token}")
+        view = await pub.calendar(c, 42, token)
+        assert view["channel"] == "Новости" and view["now"] == "2030-01-01T18:00"
+        assert view["selected"] is None
+        with pytest.raises(ValueError, match="устарел"):
+            await pub.choose_time(c, bot, 43, token, "2030-01-01T18:30")
+        with pytest.raises(ValueError, match="будущую"):
+            await pub.choose_time(c, bot, 42, token, "2030-01-01T18:00")
+        result = await pub.choose_time(c, bot, 42, token, "2030-01-01T18:30")
+        assert result["dialog_url"].endswith("/5")
+        assert bot.send_rich_message.await_args.kwargs["message_thread_id"] == 5
+        prompt = bot.send_message.await_args.args[1]
+        assert "18:30" in prompt
+        chosen = (await load(c, dialog))["preview"]
+        await press(c, bot, dialog, f"change:{chosen}")
+        token = (await load(c, dialog))["preview"]
+        assert (await pub.calendar(c, 42, token))["selected"] == "2030-01-01T18:30"
+        d = await enter(c, bot, dialog, "01.01.2030 18:30")
+        assert bot.send_message.await_args.args[1] == prompt
+        await press(c, bot, dialog, f"change:{d['preview']}")
+        token = (await load(c, dialog))["preview"]
+        await press(c, bot, dialog, "/cancel")
+        with pytest.raises(ValueError, match="устарел"):
+            await pub.choose_time(c, bot, 42, token, "2030-01-01T18:30")
+        assert not await one(c, "SELECT id FROM releases")

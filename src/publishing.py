@@ -9,9 +9,10 @@ from aiogram import exceptions, types
 from aiogram.exceptions import TelegramAPIError
 from sqlalchemy.exc import SQLAlchemyError
 
-from .cards import card
+from .cards import card, dialog_url, plain
 from .config import settings
 from .db import engine, one, run
+from .onboarding import web
 from .queue import enqueue
 from .rich import render
 
@@ -141,9 +142,42 @@ def parse_time(value, fmt):
 async def ask_time(c, bot, d):
     token = f"{d['version']}.date.{secrets.token_urlsafe(12)}"
     await run(c, "UPDATE dialogs SET preview=:t,waiting='date' WHERE id=:id", t=token, id=d["id"])
-    await tell(
-        bot, d, "Когда отправить пост? " + time_prompt(), buttons(token, [("abort", "Отмена")])
+    markup = buttons(token, [("abort", "Отмена")])
+    markup.inline_keyboard.insert(0, [web("Выбрать в календаре", f"?calendar={token}")])
+    await tell(bot, d, "Когда отправить пост? " + time_prompt(), markup)
+
+
+async def waiting_dialog(c, owner, token):
+    d = await one(
+        c,
+        """SELECT * FROM dialogs WHERE owner=:owner AND preview=:token
+        AND waiting='date' FOR UPDATE""",
+        owner=owner,
+        token=token,
     )
+    if not d or not token.startswith(f"{d['version']}.date."):
+        raise ValueError(STALE)
+    return d
+
+
+async def calendar(c, owner, token):
+    user = await active(c, owner)
+    d = await waiting_dialog(c, owner, token)
+    current = now()
+    chosen = d["chosen"]
+    return {
+        "channel": user["name"],
+        "title": plain(d["document"]).strip()[:100],
+        "timezone": settings.timezone,
+        "now": local(current).strftime(ISO_FORMAT),
+        "selected": local(chosen).strftime(ISO_FORMAT) if chosen and chosen > current else None,
+    }
+
+
+async def choose_time(c, bot, owner, token, time: str):
+    d = await waiting_dialog(c, owner, token)
+    await preview(c, bot, d, parse_time(time, ISO_FORMAT))
+    return {"dialog_url": dialog_url(d)}
 
 
 async def preview(c, bot, d, due=None):
