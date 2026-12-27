@@ -8,6 +8,28 @@ from .db import engine, one, run
 LIMIT = "Лимит на сегодня исчерпан. Возвращайтесь завтра."
 
 
+def request_cost(model: str, operation: str, usage: dict) -> float | None:
+    prices = settings.prices.get(model)
+    inp, out = usage.get("input_tokens"), usage.get("output_tokens")
+    if not prices or inp is None or out is None:
+        return usage.get("cost")
+
+    input_price, output_price = prices[:2]
+    if model == "gpt-6-luna":
+        if inp > 272_000:
+            input_price *= 2
+            output_price *= 1.5
+        # Вход уже включает чтение из кэша и запись на 30 минут.
+        read = usage.get("cache_read_tokens", 0)
+        write = usage.get("cache_write_tokens", 0)
+        inp = inp - read - write + read * 0.1 + write * 1.25
+
+    cost = (inp * input_price + out * output_price) / 1_000_000
+    if operation == "web" and len(prices) > 2:
+        cost += prices[2]
+    return cost
+
+
 async def limited(c, owner):
     if settings.limit is None:
         return False
@@ -66,22 +88,19 @@ class Meter:
             yield usage
             failed = False
         finally:
-            inp, out = usage.get("input_tokens"), usage.get("output_tokens")
-            cost = usage.get("cost")
-            prices = settings.prices.get(model)
-            if prices and inp is not None and out is not None:
-                cost = (inp * prices[0] + out * prices[1]) / 1_000_000
-                if operation == "web" and len(prices) > 2:
-                    cost += prices[2]
             async with engine.begin() as c:
                 await run(
                     c,
                     """UPDATE expenses SET input_tokens=CASE WHEN owner IS NOT NULL THEN CAST(:i AS bigint) END,
+                    cache_read_tokens=CASE WHEN owner IS NOT NULL THEN CAST(:read AS bigint) END,
+                    cache_write_tokens=CASE WHEN owner IS NOT NULL THEN CAST(:write AS bigint) END,
                     output_tokens=CASE WHEN owner IS NOT NULL THEN CAST(:o AS bigint) END,cost=:cost,
                     duration=CASE WHEN owner IS NOT NULL THEN CAST(:t AS float) END,failed=CASE WHEN owner IS NOT NULL THEN CAST(:failed AS boolean) END WHERE id=:id""",
-                    i=inp,
-                    o=out,
-                    cost=cost,
+                    i=usage.get("input_tokens"),
+                    o=usage.get("output_tokens"),
+                    read=usage.get("cache_read_tokens"),
+                    write=usage.get("cache_write_tokens"),
+                    cost=request_cost(model, operation, usage),
                     t=monotonic() - start,
                     failed=failed,
                     id=row["id"],

@@ -184,6 +184,8 @@ async def test_indexes(db, bot, monkeypatch, api, vectors, crash):
                 ),
             )
         assert not requests and not visits
+        async with db.connect() as c:
+            report = await one(c, "SELECT id FROM materials WHERE name='report.pdf'")
 
         await receive(
             bot,
@@ -193,6 +195,7 @@ async def test_indexes(db, bot, monkeypatch, api, vectors, crash):
             [
                 response(tool("posts", action="search", query="B-tree")),
                 response(tool("page", url=URL)),
+                response(tool("read_file", file_id=report.id)),
                 response(
                     tool(
                         "draft",

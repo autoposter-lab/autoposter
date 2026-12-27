@@ -1,3 +1,4 @@
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
     image_model: str = "gpt-4.1-mini"
     timeout: int = 90
     max_calls: int = 8
+    compact_tokens: PositiveInt = 200_000
     limit: float | None = None
     prices: dict[str, tuple[float, float] | tuple[float, float, float]] = {}
     file_limit: int = 10_000_000

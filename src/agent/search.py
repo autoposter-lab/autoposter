@@ -5,6 +5,8 @@ from collections.abc import Callable
 
 from openai import AsyncOpenAI, OpenAIError
 
+from .metering import record_openai_usage
+
 LINK = re.compile(r'https?://[^\s<>"«»]+', re.IGNORECASE)
 ONLY_FILES = re.compile(
     r"(?:^|[.!?,]\s*|\b(?:используй(?:те)?|учитывай|опирайся)\s+)только (?:эт\w+ |из |на |по )?"
@@ -41,10 +43,7 @@ async def search(client: AsyncOpenAI, model: str, query: str, paid: Callable) ->
             raise ValueError(
                 "Поиск недоступен. Пришлите ссылку или продолжите без поиска."
             ) from None
-        if result.usage:
-            usage.update(
-                input_tokens=result.usage.input_tokens, output_tokens=result.usage.output_tokens
-            )
+        record_openai_usage(usage, result)
 
     sources = [
         citation.url

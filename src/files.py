@@ -166,41 +166,33 @@ async def attachment(c, dialog_id, file_id, image):
     return BufferedInputFile(await read_file(f), filename=f["name"])
 
 
-def extract(name, mime, data):
-    if mime != "application/pdf":
-        return [f"{name}: {data.decode('utf-8-sig')}"]
-    import pymupdf
-
-    with pymupdf.open(stream=data, filetype="pdf") as doc:
-        pages = []
-        for i, page in enumerate(doc, 1):
-            text = page.get_text().strip()
-            if text:
-                pages.append(f"{name}, стр. {i}: {text}")
-        if not pages:
-            raise ValueError(f"{name}: нет текстового слоя. Пришлите PDF с текстом.")
-        return pages
+_JOB_FILES = """
+    FROM materials m JOIN dialogs d ON m.dialog=d.id JOIN users u ON d.owner=u.id
+    WHERE d.id=:d AND d.owner=:o AND m.id<=:limit
+    AND u.active AND u.started AND m.object_key IS NOT NULL
+"""
 
 
 async def materials(owner, dialog_id, cutoff):
     async with engine.connect() as c:
         files = await rows(
             c,
-            """SELECT m.* FROM materials m JOIN dialogs d ON m.dialog=d.id
-            JOIN users u ON d.owner=u.id WHERE d.id=:d AND d.owner=:o AND m.id<=:limit
-            AND u.active AND u.started AND m.object_key IS NOT NULL ORDER BY m.id""",
+            f"SELECT m.id,m.name,m.mime {_JOB_FILES} ORDER BY m.id",
             d=dialog_id,
             o=owner,
             limit=cutoff,
         )
-    texts, images = [], []
-    for f in files:
-        try:
-            data = await read_file(f)
-            if f["mime"].startswith("image/"):
-                images.append((f["name"], f["mime"], data))
-            else:
-                texts.extend(await asyncio.to_thread(extract, f["name"], f["mime"], data))
-        except (OSError, ValueError, RuntimeError):
-            texts.append(f"{f['name']}: не удалось прочитать. Попросите файл с текстовым слоем.")
-    return texts, images
+    return [dict(f) for f in files]
+
+
+async def load_material(owner, dialog_id, cutoff, file_id):
+    async with engine.connect() as c:
+        f = await one(
+            c,
+            f"SELECT m.name,m.object_key {_JOB_FILES} AND m.id=:i",
+            d=dialog_id,
+            o=owner,
+            limit=cutoff,
+            i=file_id,
+        )
+    return await read_file(f)

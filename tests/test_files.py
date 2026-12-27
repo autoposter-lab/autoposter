@@ -26,7 +26,7 @@ async def test_files(db, monkeypatch):
 
     from src.chat import receive
     from src.db import one
-    from src.files import available, detect, download, validate_files
+    from src.files import available, detect, download, load_material, materials, validate_files
 
     monkeypatch.setattr(settings, "admins", [1])
     monkeypatch.setattr(settings, "file_key", Fernet.generate_key().decode())
@@ -51,22 +51,19 @@ async def test_files(db, monkeypatch):
                 await download(c, 2, f["id"])
             with pytest.raises(ValueError):
                 await validate_files(c, d["id"] + 1, {"content": []}, f["id"])
+        file_id = f["id"]
+        assert await materials(1, d["id"], file_id) == [
+            {"id": file_id, "name": "report.md", "mime": "text/markdown"}
+        ]
+        assert await load_material(1, d["id"], file_id, file_id) == b"notes"
+        for owner, dialog, cutoff in [
+            (2, d["id"], file_id),
+            (1, d["id"] + 1, file_id),
+            (1, d["id"], file_id - 1),
+        ]:
+            assert not await materials(owner, dialog, cutoff)
+            with pytest.raises(ValueError, match="недоступен"):
+                await load_material(owner, dialog, cutoff, file_id)
+
         with pytest.raises(ValueError):
             detect("fake.pdf", b"not a report")
-
-
-def test_pdf():
-    import pymupdf
-    import pytest
-
-    from src.files import extract
-
-    with pymupdf.open() as pdf:
-        pdf.new_page()
-        with pytest.raises(ValueError, match="слоя"):
-            extract("scan.pdf", "application/pdf", pdf.tobytes())
-        pdf.new_page().insert_text((50, 50), "B-tree")
-        assert extract("test.pdf", "application/pdf", pdf.tobytes()) == ["test.pdf, стр. 2: B-tree"]
-    with pytest.raises(RuntimeError):
-        extract("bad.pdf", "application/pdf", b"%PDF-broken")
-    assert extract("file.md", "text/markdown", b"notes") == ["file.md: notes"]

@@ -120,8 +120,9 @@ async def test_jobs(db, monkeypatch):
     monkeypatch.setattr(agent, "generate", mock)
     for i in [2, 0, 1]:
         await process(bot, jobs[i]["id"])
-    assert mock.await_args_list[1].kwargs["history"] == []
-    assert mock.await_args_list[2].kwargs["history"] == [("Начало", "А")]
+    assert mock.await_args_list[1].kwargs["history"].messages == []
+    history = mock.await_args_list[2].kwargs["history"].messages
+    assert [m.parts[0].content for m in history] == ["Начало", "А"]
     assert mock.await_args_list[2].kwargs["document"] == paragraph("А")
     assert bot.edit_message_text.call_args.args[0] == "Б"
 

@@ -11,25 +11,30 @@ from openai import AsyncOpenAI, OpenAIError
 from openai.types.responses import ResponseInputContentParam
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 from pydantic_ai import Agent, ModelRetry, ToolOutput, UsageLimits
+from pydantic_ai.capabilities import Caching, CompactionThreshold
 from pydantic_ai.exceptions import (
     AgentRunError,
+    ModelContextWindowExceededError,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
     UserError,
 )
 from pydantic_ai.messages import ModelMessage, ModelResponse
-from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModelSettings
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from ..cards import plain
+from .history import History, PostCompaction, blocks
+from .materials import document_tool
+from .metering import record_openai_usage, record_usage
 from .pages import read_page
 from .search import NO_WEB, ONLY_ARTICLE, ONLY_FILES, links, search
 
 type Paid = Callable[[str, str], AbstractAsyncContextManager[dict]]
-type Materials = Callable[[], Awaitable[tuple[list[str], list[tuple[str, str, bytes]]]]]
+type Materials = Callable[[], Awaitable[list[dict]]]
 type Archive = Callable[..., Awaitable[dict]]
 type Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -59,7 +64,8 @@ INSTRUCTIONS = """
 Верни message для вопроса, обсуждения, идей или уточнения. Только по просьбе
 написать или изменить пост верни draft. В этой теме один пост. Для второго
 самостоятельного поста предложи команду /new. Текущая версия в current_blocks
-важнее прошлой переписки. Верни весь пост в новом порядке в списке blocks.
+важнее прошлой переписки. Используй последний current_blocks в этой теме.
+Пустой current_blocks означает, что поста нет. Верни весь пост в новом порядке в списке blocks.
 Для неизменённых блоков верни их целые номера, начиная с 1. Для нового или
 изменённого абзаца верни строку с его текстом. Не меняй остальные блоки.
 Не вставляй в пост пояснения автору. С просьбой отправить или назначить время
@@ -81,8 +87,11 @@ page в blocks без изменений. Остальные ссылки на �
 По просьбе об архиве вызывай posts. Укажи даты, фрагменты и ссылки на оригиналы.
 Пустая выдача не доказывает, что автор никогда не обсуждал тему. Предложи уточнить запрос.
 Для поста без текста укажи наличие вложения без догадок о его содержимом.
-Для анализа графика вызови image с его номером из images. Назови файл. Если
-не видна подпись оси, опиши видимое и попроси уточнить подпись, не угадывай числа.
+В documents есть только список файлов. Для работы по документу открой его через
+read_file по id. Если нужна следующая часть, используй page и offset из ответа.
+Не делай выводов по непрочитанным страницам. Для анализа графика вызови image
+с его номером из images. Назови файл. Если не видна подпись оси, опиши видимое
+и попроси уточнить подпись, не угадывай числа.
 Каждый номер блока attachmentImage из current_blocks верни ровно один раз.
 Состав вложений выбирает автор в редакторе. По просьбе перенести иллюстрацию
 меняй только её положение в последовательности номеров. Если автор просит
@@ -158,15 +167,17 @@ class MeteredModel(WrapperModel):
                         if text := preview_text(stream.get(), new_post=self.new_post):
                             self.preview(text)
                     response = stream.get()
-            if not response.usage.unmeasured_requests:
-                usage.update(
-                    input_tokens=response.usage.input_tokens,
-                    output_tokens=response.usage.output_tokens,
-                )
-                with suppress(LookupError, ValueError):
-                    usage["cost"] = float(response.cost().total_price)
+            record_usage(usage, response)
             if response.state != "complete":
                 raise ValueError("Ответ модели прервался. Повторите просьбу.")
+            return response
+
+    async def compact_messages(
+        self, request_context: ModelRequestContext, *, instructions: str | None = None
+    ) -> ModelResponse:
+        async with self.paid(self.model_name, "compact") as usage:
+            response = await super().compact_messages(request_context, instructions=instructions)
+            record_usage(usage, response)
             return response
 
 
@@ -189,10 +200,7 @@ async def describe(client: AsyncOpenAI, model: str, mime: str, data: bytes, paid
             )
         except OpenAIError:
             raise ValueError("Анализ изображений недоступен. Повторите просьбу позже.") from None
-        if result.usage:
-            usage.update(
-                input_tokens=result.usage.input_tokens, output_tokens=result.usage.output_tokens
-            )
+        record_openai_usage(usage, result)
     if not result.output_text.strip():
         raise ValueError("Изображение не удалось прочитать. Пришлите более чёткий снимок.")
     return result.output_text
@@ -201,10 +209,12 @@ async def describe(client: AsyncOpenAI, model: str, mime: str, data: bytes, paid
 async def generate(
     prompt: str,
     *,
-    history: list[tuple[str, str]],
+    history: History,
     document: dict | None,
     urls: list[str],
     materials: Materials,
+    load_material: Callable[[int], Awaitable[bytes]],
+    compact_tokens: int,
     archive: Archive,
     paid: Paid,
     model: str,
@@ -229,9 +239,12 @@ async def generate(
                 api_key=api_key, max_retries=0, base_url="https://api.openai.com/v1"
             ) as client,
         ):
-            texts, images = await materials()
             files_only = bool(ONLY_FILES.search(prompt))
             article_only = bool(urls and ONLY_ARTICLE.search(prompt))
+            files = [] if article_only else await materials()
+            documents = [f for f in files if not f["mime"].startswith("image/")]
+            images = [f for f in files if f["mime"].startswith("image/")]
+            texts: list[str] = []
             web_allowed = not files_only and not NO_WEB.search(prompt)
             allowed = list(dict.fromkeys(urls)) if web_allowed else []
             sources: set[str] = set()
@@ -246,6 +259,11 @@ async def generate(
             agent: Agent[None, Message | Proposal] = Agent(
                 metered,
                 instructions=INSTRUCTIONS,
+                capabilities=[
+                    Caching(),
+                    CompactionThreshold(tokens=compact_tokens),
+                    PostCompaction(document=document),
+                ],
                 output_type=[
                     ToolOutput(Message, name="message"),
                     ToolOutput(Proposal, name="draft"),
@@ -274,6 +292,9 @@ async def generate(
                     opened.add(url)
                     return content
 
+            if documents:
+                agent.tool_plain(sequential=True)(document_tool(documents, load_material, texts))
+
             if images:
 
                 @agent.tool_plain(sequential=True)
@@ -281,11 +302,13 @@ async def generate(
                     """Прочитай изображение по номеру из images."""
                     if not 1 <= number <= len(images):
                         raise ModelRetry("Укажи существующий номер изображения.")
-                    name, mime, contents = images[number - 1]
+                    file = images[number - 1]
+                    name, mime = file["name"], file["mime"]
                     if not image_model or mime not in ("image/jpeg", "image/png", "image/webp"):
                         raise ValueError(
                             f"Не удалось прочитать {name}. Анализ изображений недоступен."
                         )
+                    contents = await load_material(file["id"])
                     return await describe(client, image_model, mime, contents, paid)
 
             archive_links: set[str] = set()
@@ -335,31 +358,35 @@ async def generate(
                     build_document(output.blocks, original)
                 return output
 
-            request = json.dumps(
-                {
-                    "history": history,
-                    "documents": texts,
-                    "images": dict(enumerate((name for name, _, _ in images), 1)),
-                    "links": allowed,
-                    "current_blocks": dict(enumerate(original, 1)),
-                    "task": prompt,
-                },
-                ensure_ascii=False,
-            )
+            task = {
+                "documents": documents,
+                "images": dict(enumerate((f["name"] for f in images), 1)),
+                "links": allowed.copy(),
+                **(blocks(document) if history.document_changed else {}),
+                "task": prompt,
+            }
+            request = json.dumps(task, ensure_ascii=False)
             result = await agent.run(
                 request,
+                message_history=history.messages,
                 usage_limits=UsageLimits(request_limit=max_calls, tool_calls_limit=max_calls),
             )
     except TimeoutError:
         raise ValueError("Время задания истекло. Повторите просьбу.") from None
     except UsageLimitExceeded:
         raise ValueError("Исчерпано число вызовов для задания. Уточните просьбу.") from None
+    except ModelContextWindowExceededError:
+        raise ValueError(
+            "Контекст темы слишком большой. Начните новую тему через /new. Текущий пост останется без изменений."
+        ) from None
     except UnexpectedModelBehavior:
         if document and any(b["type"] == "attachmentImage" for b in document["content"]):
             raise ValueError(
                 "Не удалось сохранить правку с исходными иллюстрациями. Повторите просьбу."
             ) from None
-        raise ValueError("Не удалось сохранить новую версию. Повторите просьбу.") from None
+        raise ValueError(
+            "Не удалось обработать ответ модели. Пост остался без изменений. Попробуйте переформулировать просьбу."
+        ) from None
     except (AgentRunError, OpenAIError, UserError):
         raise ValueError("Модель недоступна. Повторите просьбу позже.") from None
 
@@ -368,6 +395,16 @@ async def generate(
         output.text = (
             output.text + "\nПоиск по смыслу неполный. Проверьте также по словам."
         ).strip()
+    if result.compactions:
+        # После сжатия продолжаем с резюме и точным состоянием поста.
+        history.messages = [result.all_messages()[result.compactions[-1].part_message_index]]
+        request = json.dumps({**task, **blocks(document)}, ensure_ascii=False)
+    history.document_changed = False
     if isinstance(output, Message):
+        history.append(request, output.text)
         return output
-    return Draft(build_document(output.blocks, original), output.text)
+    updated = build_document(output.blocks, original)
+    history.append(
+        request, json.dumps({**blocks(updated), "text": output.text}, ensure_ascii=False)
+    )
+    return Draft(updated, output.text)

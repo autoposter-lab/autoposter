@@ -1,6 +1,7 @@
 from functools import partial
 
 from . import agent
+from .agent.history import History
 from .cards import card, plain, save
 from .config import settings
 from .db import engine, one, rows, run
@@ -32,13 +33,25 @@ async def process(bot, item_id):
                 v=job["current_version"],
                 id=item_id,
             )
-        history = await rows(
+        saved = await one(
             c,
-            """SELECT prompt,answer FROM jobs WHERE dialog=:d
-            AND id<:id AND state='done' ORDER BY id""",
+            "SELECT messages,version FROM dialog_contexts WHERE dialog=:d AND model=:model",
             d=job["dialog"],
-            id=item_id,
+            model=settings.model,
         )
+        if saved:
+            history = History.load(saved["messages"], saved["version"] != job["current_version"])
+        else:
+            # При обновлении и смене модели возобновляем тему из обычной переписки.
+            history = History()
+            for row in await rows(
+                c,
+                """SELECT prompt,answer FROM jobs WHERE dialog=:d
+                AND id<:id AND state='done' ORDER BY id""",
+                d=job["dialog"],
+                id=item_id,
+            ):
+                history.append(row["prompt"], row["answer"])
         links = await rows(
             c,
             """SELECT name FROM materials WHERE dialog=:d AND id<=:cutoff AND mime='url' ORDER BY id""",
@@ -52,7 +65,7 @@ async def process(bot, item_id):
             message_thread_id=job["thread"] or None,
         )
         return
-    from .files import materials
+    from .files import load_material, materials
     from .search import lookup
 
     paid = Meter(owner, "generate", item_id, attempt)
@@ -62,10 +75,12 @@ async def process(bot, item_id):
         async with progress(bot, job, attempt) as preview:
             result = await agent.generate(
                 job["prompt"],
-                history=[(r["prompt"], r["answer"]) for r in history],
+                history=history,
                 document=job["document"],
                 urls=[r["name"] for r in links],
                 materials=partial(materials, owner, job["dialog"], job["cutoff"]),
+                load_material=partial(load_material, owner, job["dialog"], job["cutoff"]),
+                compact_tokens=settings.compact_tokens,
                 archive=partial(lookup, owner, paid),
                 paid=paid,
                 model=settings.model,
@@ -99,15 +114,28 @@ async def process(bot, item_id):
         ):
             return
         answer = result.text if result else ""
+        version = job["current_version"]
         if isinstance(result, agent.Draft):
             try:
                 fresh = await save(
                     c, d, job["current_version"], result.document, job["attachment_id"]
                 )
                 await card(c, bot, fresh)
-                answer = plain(result.document)
+                version = fresh["version"]
+                answer = (plain(result.document) + "\n" + result.text).strip()
             except ValueError as exc:
                 error = str(exc)
+        if not error and not history.document_changed:
+            await run(
+                c,
+                """INSERT INTO dialog_contexts(dialog,model,version,messages) VALUES(:d,:m,:v,:data)
+                ON CONFLICT(dialog) DO UPDATE SET model=excluded.model,
+                    version=excluded.version,messages=excluded.messages""",
+                d=job["dialog"],
+                m=settings.model,
+                v=version,
+                data=history.dump(),
+            )
         await run(
             c,
             "UPDATE jobs SET state=:state,answer=:answer WHERE id=:id",

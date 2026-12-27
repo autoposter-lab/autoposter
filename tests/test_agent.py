@@ -9,6 +9,7 @@ import pytest
 from openai import AsyncOpenAI
 
 from src.agent import Draft, Message, generate
+from src.agent.history import History
 
 
 def tool(name, **args):
@@ -42,14 +43,18 @@ def api(monkeypatch):
     requests, calls = [], []
 
     async def respond(request):
-        assert request.url.path == "/v1/responses"
+        assert request.url.path in ("/v1/responses", "/v1/responses/compact")
         requests.append(json.loads(request.content))
         reply = replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
         if callable(reply):
             return await reply()
-        if requests[-1].get("stream") and reply.headers.get("content-type") == "application/json":
+        if (
+            reply.is_success
+            and requests[-1].get("stream")
+            and reply.headers.get("content-type") == "application/json"
+        ):
             (item,) = reply.json()["output"]
             return stream(item["name"], item["arguments"])
         return reply
@@ -75,12 +80,17 @@ def api(monkeypatch):
             "timeout": 5,
             "max_calls": 5,
             "document": None,
-            "history": [],
+            "history": History(),
+            "compact_tokens": 200_000,
+            "load_material": AsyncMock(return_value=b"abc"),
             "urls": [],
-            "materials": AsyncMock(return_value=([], [])),
+            "materials": AsyncMock(return_value=[]),
             "archive": AsyncMock(),
             "preview": lambda _: None,
         }
+        if isinstance(kwargs.get("history"), list):
+            for task, answer in kwargs.pop("history"):
+                config["history"].append(task, answer)
         return await generate(prompt, **(config | kwargs))
 
     return run, replies, requests, calls
@@ -188,7 +198,7 @@ async def test_stream_cut_after_valid_json_is_not_retried(api):
 async def test_invalid_draft_rejected_after_one_correction(api, blocks):
     run, replies, requests, calls = api
     replies.extend([response(tool("draft", blocks=blocks)) for _ in range(2)])
-    with pytest.raises(ValueError, match="сохранить"):
+    with pytest.raises(ValueError, match="обработать ответ"):
         await run("Напиши пост")
     assert len(calls) == len(requests) == 2
     assert all(call[2]["output_tokens"] == 5 for call in calls)
@@ -349,6 +359,7 @@ async def test_search_from_file_and_sources_without_citations(api, monkeypatch):
     monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="Данные"))
     replies.extend(
         [
+            response(tool("read_file", file_id=2)),
             response(tool("web_search", query="проект Астра документация")),
             response(
                 {
@@ -364,10 +375,12 @@ async def test_search_from_file_and_sources_without_citations(api, monkeypatch):
     )
     answer = await run(
         "Найди в интернете всё об этом проекте",
-        materials=AsyncMock(return_value=(["Отчёт, стр. 1. Проект Астра"], [])),
+        materials=AsyncMock(return_value=[{"id": 2, "name": "Отчёт", "mime": "text/plain"}]),
+        load_material=AsyncMock(return_value="Проект Астра".encode()),
     )
-    assert "Проект Астра" in str(requests[0]["input"])
-    assert requests[1]["input"] == "проект Астра документация"
+    assert "Проект Астра" not in str(requests[0]["input"])
+    assert "Проект Астра" in str(requests[1]["input"])
+    assert requests[2]["input"] == "проект Астра документация"
     assert url in answer.text
 
 
@@ -480,7 +493,7 @@ async def test_archive_tool_uses_author_context_and_warns(api):
 @pytest.mark.parametrize("description", ["Время 5 с", "Подпись оси не видна. Что на ней написано?"])
 async def test_image_analysis(api, mime, description):
     run, replies, requests, calls = api
-    materials = AsyncMock(return_value=([], [("График", mime, b"abc")]))
+    materials = AsyncMock(return_value=[{"id": 1, "name": "График", "mime": mime}])
     replies.extend(
         [
             response(tool("image", number=1)),
@@ -503,7 +516,7 @@ async def test_image_analysis(api, mime, description):
 
 async def test_image_failure_never_uses_another_provider(api):
     run, replies, requests, _ = api
-    materials = AsyncMock(return_value=([], [("График", "image/png", b"abc")]))
+    materials = AsyncMock(return_value=[{"id": 1, "name": "График", "mime": "image/png"}])
     replies.extend([response(tool("image", number=1)), httpx2.Response(503)])
     with pytest.raises(ValueError, match="Анализ изображений недоступен"):
         await run("Опиши график", materials=materials)
@@ -584,9 +597,9 @@ async def test_report_only_does_not_expose_web_or_archive_tools(api):
     await run(
         "Используй только отчёт. На сколько процентов ускорился запрос?",
         urls=["https://example.org"],
-        materials=AsyncMock(return_value=(["Методика"], [])),
+        materials=AsyncMock(return_value=[{"id": 2, "name": "Методика", "mime": "text/plain"}]),
     )
-    assert {t["name"] for t in requests[0]["tools"]} == {"draft", "message"}
+    assert {t["name"] for t in requests[0]["tools"]} == {"draft", "message", "read_file"}
     assert "example.org" not in str(requests[0]["input"])
 
 

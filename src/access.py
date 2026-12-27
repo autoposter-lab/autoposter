@@ -133,9 +133,15 @@ async def revoke(c, owner):
 async def summary(c, bot, owner):
     data = await rows(
         c,
-        """SELECT u.id,u.active,coalesce(sum(e.cost),0) spent,
-        count(e.id) FILTER (WHERE e.cost IS NULL) missing
-        FROM users u LEFT JOIN expenses e ON e.owner=u.id GROUP BY u.id ORDER BY u.id""",
+        """WITH latest AS (
+            SELECT DISTINCT ON (owner) owner,input_tokens,cache_read_tokens
+            FROM expenses WHERE kind='text' AND NOT failed AND input_tokens>0
+            ORDER BY owner,id DESC
+        )
+        SELECT u.id,u.active,coalesce(sum(e.cost),0) spent,
+        count(e.id) FILTER (WHERE e.cost IS NULL) missing,l.input_tokens,l.cache_read_tokens
+        FROM users u LEFT JOIN expenses e ON e.owner=u.id LEFT JOIN latest l ON l.owner=u.id
+        GROUP BY u.id,l.input_tokens,l.cache_read_tokens ORDER BY u.id""",
     )
     total = await one(c, "SELECT coalesce(sum(cost),0) spent FROM expenses WHERE owner IS NULL")
     lines = [f"Без связи с автором: {total['spent']} USD"]
@@ -143,6 +149,11 @@ async def summary(c, bot, owner):
         status = "есть доступ" if row["active"] else "нет доступа"
         note = " (неполные данные)" if row["missing"] else ""
         lines.append(f"{row['id']} · {status} · {row['spent']} USD{note}")
+        if row["input_tokens"] and row["cache_read_tokens"] is not None:
+            share = row["cache_read_tokens"] / row["input_tokens"]
+            lines.append(
+                f"Последняя генерация · вход {row['input_tokens']} токенов · из кэша {share:.1%}"
+            )
     await bot.send_message(owner, "\n".join(lines))
 
 
@@ -186,7 +197,8 @@ async def erase(c, owner):
     await run(
         c,
         """UPDATE expenses SET owner=NULL,model=NULL,kind=NULL,started=NULL,duration=NULL,
-        input_tokens=NULL,output_tokens=NULL,failed=NULL WHERE owner=:o""",
+        input_tokens=NULL,output_tokens=NULL,cache_read_tokens=NULL,cache_write_tokens=NULL,
+        failed=NULL WHERE owner=:o""",
         o=owner,
     )
     await run(c, "UPDATE users SET target=NULL,request=NULL,action=NULL WHERE target=:o", o=owner)
