@@ -1,19 +1,26 @@
+name: autoposter-mvp
 services:
-  postgres:
-    image: postgres:18
+  db:
+    image: pgvector/pgvector:0.8.1-pg17
     environment:
-      POSTGRES_DB: autoposter
-      POSTGRES_USER: autoposter
-      POSTGRES_PASSWORD: local-dev-password
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      POSTGRES_DB: mvp
+      POSTGRES_PASSWORD: local
     volumes:
-      - postgres-data:/var/lib/postgresql
+      - data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "autoposter", "-d", "autoposter"]
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "mvp"]
       interval: 2s
       timeout: 3s
-      retries: 20
-
+      retries: 30
+  web:
+    build: .
+    env_file: .env.mvp
+    environment:
+      AP_DATABASE_URL: postgresql+psycopg://postgres:local@db/mvp
+    depends_on:
+      db:
+        condition: service_healthy
+    command: sh -c 'alembic upgrade head && exec uvicorn src.main:app --host 0.0.0.0 --no-access-log'
+    ports: ["127.0.0.1:8088:8000"]
 volumes:
-  postgres-data:
+  data:

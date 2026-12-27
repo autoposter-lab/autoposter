@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:18
+        image: pgvector/pgvector:0.8.1-pg17
         env:
           POSTGRES_DB: autoposter_test
           POSTGRES_USER: autoposter
@@ -39,6 +39,8 @@ jobs:
           python-version: "3.13"
           enable-cache: false
       - run: uv sync --locked
+      - run: uv run ruff check src tests
+      - run: uv run mypy src
       - name: Run unit and PostgreSQL integration tests
         env:
           TEST_DATABASE_URL: postgresql+psycopg://autoposter:ci-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoposter_test
