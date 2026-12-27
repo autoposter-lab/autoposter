@@ -62,6 +62,7 @@ export type Material = { id: number, name: string, image: boolean }
 export type Post = {
   id: number
   title: string
+  topic: string
   scheduled_at: string | null
   timezone: string
   release_id: number | null

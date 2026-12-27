@@ -76,7 +76,7 @@ export default function Editor({ initial, back }: Props) {
     <h1>Редактор</h1>
     {post && !dirty && <>
       <button onClick={() => goToChat(post.dialog_url)}>Открыть диалог</button>
-      <p>Если переход не сработал, откройте у бота тему «{post.title}».</p>
+      <p>Если переход не сработал, откройте у бота тему «{post.topic}».</p>
     </>}
     {locked && <p>Чтобы изменить пост, сначала отмените публикацию.</p>}
     {save.isSuccess && !dirty && <p role="status">Пост сохранён</p>}

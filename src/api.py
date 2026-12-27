@@ -174,6 +174,7 @@ async def create(s: Author, data: NewPost):
         request=data.request_id,
     )
     saved = await cards.save(s.c, d, 0, data.document, manual=True)
+    await cards.card(s.c, s.bot, saved)
     return await details(s, saved)
 
 
@@ -184,8 +185,9 @@ async def edit(s: Author, post_id: int, data: EditPost):
     await files.validate_files(s.c, post_id, data.document, data.attachment_id)
     try:
         saved = await cards.save(
-            s.c, d, data.version, data.document, data.attachment_id, manual=True
+            s.c, d, data.version, data.document, data.attachment_id, manual=d["manual"]
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await cards.card(s.c, s.bot, saved)
     return await details(s, saved)

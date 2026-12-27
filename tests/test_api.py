@@ -35,9 +35,11 @@ def signed(owner=1, age=0):
 async def web(db, monkeypatch):
     monkeypatch.setattr(settings, "token", TOKEN)
     monkeypatch.setattr(settings, "username", "test_bot")
+    monkeypatch.setattr(settings, "url", "https://test")
     app = FastAPI()
     app.include_router(router)
     app.state.bot = AsyncMock()
+    app.state.bot.send_message.return_value.message_id = 17
     async with db.begin() as c:
         await run(c, "INSERT INTO users(id,started) VALUES(1,true),(2,true),(3,false)")
         d = await dialog(c, 1, 77)
@@ -92,11 +94,15 @@ async def test_first_save_and_version(web):
     assert first.status_code == retry.status_code == 200
     assert first.json() == retry.json()
     bot.create_forum_topic.assert_awaited_once_with(1, "Авторский текст")
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.await_args.kwargs["message_thread_id"] == 78
     url = f"/api/posts/{first.json()['id']}"
     updated = {"version": 1, "document": paragraph("Новое вступление"), "attachment_id": None}
     assert (await client.put(url, json=updated)).json()["version"] == 2
     assert (await client.put(url, json=updated)).status_code == 409
     assert (await client.get(url)).json()["document"] == updated["document"]
+    bot.edit_message_text.assert_awaited_once()
+    assert bot.edit_message_text.await_args.args[0] == "Новое вступление"
     client.headers["Authorization"] = signed(2)
     assert (await client.put(url, json=updated)).status_code == 404
 

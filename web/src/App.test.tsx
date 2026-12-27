@@ -52,7 +52,7 @@ async function typeText(text: string) {
 }
 
 const example = {
-  id: 8, files: [], dialog_url: 'https://t.me/demo_bot/9', version: 3, title: 'Индексы', status: 'draft', attachment_id: null,
+  id: 8, files: [], dialog_url: 'https://t.me/demo_bot/9', version: 3, title: 'Индексы', topic: 'Заметки', status: 'draft', attachment_id: null,
   document: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Введение' }] }] },
 }
 
@@ -67,6 +67,7 @@ it('сохраняет тот же идентификатор при повто�
   expect(server).toHaveBeenCalledTimes(2)
   fireEvent.click(save)
   await screen.findByText('Пост сохранён')
+  expect(screen.getByText(/тему «Заметки»/)).toBeTruthy()
   fireEvent.click(screen.getByText('Открыть диалог'))
   expect(window.Telegram?.WebApp.openTelegramLink).toHaveBeenCalledWith(example.dialog_url)
   expect(server.mock.calls[1][1].body).toEqual(server.mock.calls[2][1].body)
@@ -258,6 +259,7 @@ it('заменяет один документ другим и отправля�
   fireEvent.click(screen.getByText('Итоги.pdf'))
   fireEvent.click(screen.getByText('Сохранить'))
   await screen.findByText('Пост сохранён')
+  expect(screen.getByText(/тему «Заметки»/)).toBeTruthy()
   expect(JSON.parse(server.mock.calls[1][1].body)).toEqual({ version: 3, document: example.document, attachment_id: 64 })
   fireEvent.click(screen.getByText('Убрать документ'))
   expect(screen.queryByText('Итоги.pdf')).toBeNull()
