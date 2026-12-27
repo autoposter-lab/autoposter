@@ -6,7 +6,7 @@ import httpx2
 import pytest
 from openai import AsyncOpenAI
 
-from src.db import rows, run
+from src.db import one, rows, run
 from src.search import index, lookup
 
 
@@ -29,8 +29,9 @@ async def archive(db):
     return db
 
 
-async def test_word_forms_period_and_owner(archive):
-    paid = AsyncMock()
+async def test_word_forms_period_and_owner(archive, monkeypatch):
+    monkeypatch.setattr("src.search.settings.api_key", "")
+    paid = AsyncMock(spec=[])
     result = await lookup(1, paid, query="индекс", start="2026-03-01", end="2026-03-01")
     assert [row["message_id"] for row in result["posts"]] == [1]
     result = await lookup(1, paid, query="индексу", start="2026-03-02")
@@ -40,7 +41,7 @@ async def test_word_forms_period_and_owner(archive):
 
 
 async def test_recent_and_read(archive):
-    paid = AsyncMock()
+    paid = AsyncMock(spec=[])
     posts = (await lookup(1, paid, "recent"))["posts"]
     assert [row["message_id"] for row in posts] == [3, 2, 1]
     assert posts[0]["text"] == "" and posts[0]["media"]
@@ -96,14 +97,14 @@ async def test_index_versions_and_caption(archive, vectors):
     paid, requests, calls = vectors
     await index(1, paid)
     await index(1, paid)
-    assert requests == [["Индексы B-tree"], ["С индексами поиск быстрее"]]
+    assert requests == [["С индексами поиск быстрее"], ["Индексы B-tree"]]
     assert calls[0][2] == {"input_tokens": 10, "output_tokens": 0}
     async with archive.begin() as c:
         await run(c, "UPDATE posts SET body='Подпись',version=version+1 WHERE message_id=3")
         await run(c, "UPDATE posts SET body=repeat('a',8192),version=version+1 WHERE message_id=2")
     await index(1, paid)
     assert len(requests) == 4
-    assert [len(tokens) for tokens in requests[2]] == [8191, 1]
+    assert [len(tokens) for tokens in requests[3]] == [8191, 1]
     async with archive.connect() as c:
         saved = await rows(c, "SELECT version,part FROM vectors ORDER BY post,part")
     assert [(row.version, row.part) for row in saved] == [(1, 0), (2, 0), (2, 1), (2, 0)]
@@ -144,6 +145,7 @@ async def test_rank_fusion_and_semantic_match(archive, vectors, monkeypatch):
 
     async with archive.begin() as c:
         await run(c, "UPDATE posts SET version=version+1 WHERE message_id=1")
+    paid.remaining = lambda: 2
     result = await lookup(1, paid, query="ускорили")
     assert result["incomplete"]
     assert [row["message_id"] for row in result["posts"]] == [2]
@@ -152,3 +154,53 @@ async def test_rank_fusion_and_semantic_match(archive, vectors, monkeypatch):
     result = await lookup(1, paid, query="B-tree")
     assert [row["message_id"] for row in result["posts"]] == [1]
     assert result["incomplete"]
+
+
+async def test_index_only_on_search_with_budget(db, vectors):
+    from test_archive import CHANNEL, post
+
+    from src.archive import sent
+
+    paid, requests, calls = vectors
+    async with db.begin() as c:
+        await run(
+            c,
+            """INSERT INTO users(id,started,channel,connected)
+                    VALUES(1,true,:channel,to_timestamp(1600000000))""",
+            channel=CHANNEL,
+        )
+        await sent(c, 1, post(42, "Первый"))
+        await sent(c, 1, post(42, "Исправленный", 1700000001))
+        await sent(c, 1, post(43, "Второй"))
+    assert not calls and not requests
+    paid.remaining = lambda: 3 - len(calls)
+    result = await lookup(1, paid, query="Исправленный")
+    assert result["incomplete"] and 42 in [row["message_id"] for row in result["posts"]]
+    assert requests == [["Второй"], ["Исправленный"]]
+    result = await lookup(1, paid, query="Второй")
+    assert result["posts"][0]["message_id"] == 43
+    assert len(requests) == 2
+
+
+async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeypatch):
+    from src import search
+    from src.usage import meter
+
+    async with archive.begin() as c:
+        job = await one(
+            c, """INSERT INTO imports(owner,state,attempt) VALUES(1,'working',1) RETURNING id"""
+        )
+    original = search.embed
+
+    async def revoke_after_response(text, paid):
+        result = await original(text, paid)
+        async with archive.begin() as c:
+            await run(c, "UPDATE users SET active=false WHERE id=1")
+        return result
+
+    monkeypatch.setattr(search, "embed", revoke_after_response)
+    with pytest.raises(ValueError, match="Нет доступа"):
+        await index(1, meter(1, "import", job.id, 1))
+    assert len(vectors[1]) == 1
+    async with archive.connect() as c:
+        assert not await rows(c, "SELECT * FROM vectors")

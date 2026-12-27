@@ -70,6 +70,13 @@ async def lookup(
 
 
 async def hybrid(query: str, params: dict, paid: Callable) -> dict:
+    # Оставляем по вызову на вектор запроса и финальный ответ автору.
+    remaining = getattr(paid, "remaining", lambda: settings.max_calls)
+    budget = remaining() if settings.api_key else 0
+    ready = budget >= 2
+    if budget > 2:
+        ready = await index_pending(params, paid, limit=budget - 2)
+
     async with engine.connect() as c:
         coverage = await one(
             c,
@@ -80,7 +87,7 @@ async def hybrid(query: str, params: dict, paid: Callable) -> dict:
         """,
             **params,
         )
-    vectors = await embed(query, paid) if coverage.indexed else []
+    vectors = await embed(query, paid) if coverage.indexed and ready else []
     # Обе выдачи строятся на одном снимке архива. Вклад публикации в каждом списке
     # зависит от места, а для нескольких фрагментов учитываем ближайший.
     sql = f"""
@@ -150,27 +157,34 @@ async def embed(text: str, paid: Callable) -> list[list[float]]:
 
 
 async def index(owner: int, paid: Callable) -> None:
+    params = {"owner": owner, "start": None, "end": None, "tz": settings.timezone}
+    if not await index_pending(params, paid, limit=None):
+        raise ValueError("Поиск по смыслу неполный.")
+
+
+async def index_pending(params: dict, paid: Callable, limit: int | None) -> bool:
     async with engine.connect() as c:
         pending = await rows(
             c,
-            """
-            SELECT p.id,p.version,p.body FROM posts p
-            JOIN users u ON u.id=p.owner AND u.channel=p.channel
-            WHERE p.owner=:owner AND u.active AND u.started AND btrim(p.body)<>''
+            f"""
+            SELECT p.id,p.version,p.body {SCOPE} AND btrim(p.body)<>''
               AND NOT EXISTS (SELECT FROM vectors v WHERE v.post=p.id AND v.version=p.version)
-            ORDER BY p.id
+            ORDER BY p.published DESC,p.id DESC LIMIT :limit
         """,
-            owner=owner,
+            **params,
+            limit=limit,
         )
+
     for post in pending:
         vectors = await embed(post.body, paid)
         if not vectors:
-            return
+            return False
         async with engine.begin() as c:
             # Правка или очистка за время ответа модели делает старые векторы бесполезными.
             if not await one(
                 c,
-                "SELECT id FROM posts WHERE id=:id AND version=:v FOR UPDATE",
+                """SELECT p.id FROM posts p JOIN users u ON u.id=p.owner
+                   WHERE p.id=:id AND p.version=:v AND u.active AND u.started FOR UPDATE OF p""",
                 id=post.id,
                 v=post.version,
             ):
@@ -186,3 +200,4 @@ async def index(owner: int, paid: Callable) -> None:
                     part=part,
                     embedding=json.dumps(embedding),
                 )
+    return True
