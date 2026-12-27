@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from time import monotonic
+from typing import Any
 
 from .config import settings
 from .db import engine, one, run
@@ -78,4 +79,6 @@ def meter(owner, kind, item_id, attempt):
                     id=row["id"],
                 )
 
-    return paid
+    budget: Any = paid
+    budget.remaining = lambda: settings.max_calls - count
+    return budget
