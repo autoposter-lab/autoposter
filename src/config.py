@@ -10,15 +10,14 @@ class Settings(BaseSettings):
     admins: list[int] = []
     url: str = ""
     username: str = ""
-    auth_age: int = 3600
+    auth_age: int = 86_400
     timezone: str = "Europe/Moscow"
     contact: str = ""
     retention: str = ""
     api_key: str = ""
     model: str = "gpt-4.1-mini"
     image_model: str = "gpt-4.1-mini"
-    timeout: int = 90
-    max_calls: int = 8
+    timeout: PositiveInt = 300
     compact_tokens: PositiveInt = 200_000
     limit: float | None = None
     prices: dict[str, tuple[float, float] | tuple[float, float, float]] = {}

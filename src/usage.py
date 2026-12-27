@@ -48,10 +48,6 @@ class Meter:
     kind: str
     item_id: int
     attempt: int
-    count: int = 0
-
-    def remaining(self):
-        return settings.max_calls - self.count
 
     @asynccontextmanager
     async def __call__(self, model, operation):
@@ -63,8 +59,6 @@ class Meter:
                 raise ValueError("Нет доступа")
             if await limited(c, owner):
                 raise ValueError(LIMIT)
-            if self.kind == "generate" and self.remaining() <= 0:
-                raise ValueError("Исчерпано число вызовов для задания.")
             # Отметка должна пережить остановку процесса до первого ответа поставщика.
             sql = """UPDATE jobs SET state='paid' WHERE id=:id AND attempt=:a AND state IN ('working','paid')
                 AND dialog IN (SELECT id FROM dialogs WHERE owner=:o) RETURNING id"""
@@ -80,7 +74,6 @@ class Meter:
                 m=model,
                 k=operation,
             )
-        self.count += 1
         start = monotonic()
         usage: dict = {}
         failed = True

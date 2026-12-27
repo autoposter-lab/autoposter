@@ -16,7 +16,6 @@ from pydantic_ai.exceptions import (
     AgentRunError,
     ModelContextWindowExceededError,
     UnexpectedModelBehavior,
-    UsageLimitExceeded,
     UserError,
 )
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -221,7 +220,6 @@ async def generate(
     image_model: str,
     api_key: str,
     timeout: int,
-    max_calls: int,
     preview: Callable[[str], None] | None = None,
 ) -> Message | Draft:
     if re.match(
@@ -369,12 +367,10 @@ async def generate(
             result = await agent.run(
                 request,
                 message_history=history.messages,
-                usage_limits=UsageLimits(request_limit=max_calls, tool_calls_limit=max_calls),
+                usage_limits=UsageLimits(request_limit=None),
             )
     except TimeoutError:
         raise ValueError("Время задания истекло. Повторите просьбу.") from None
-    except UsageLimitExceeded:
-        raise ValueError("Исчерпано число вызовов для задания. Уточните просьбу.") from None
     except ModelContextWindowExceededError:
         raise ValueError(
             "Контекст темы слишком большой. Начните новую тему через /new. Текущий пост останется без изменений."

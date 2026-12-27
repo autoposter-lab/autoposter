@@ -145,10 +145,9 @@ async def test_rank_fusion_and_semantic_match(archive, vectors, monkeypatch):
 
     async with archive.begin() as c:
         await run(c, "UPDATE posts SET version=version+1 WHERE message_id=1")
-    paid.remaining = lambda: 2
     result = await lookup(1, paid, query="ускорили")
-    assert result["incomplete"]
-    assert [row["message_id"] for row in result["posts"]] == [2]
+    assert not result["incomplete"]
+    assert [row["message_id"] for row in result["posts"]] == [1, 2]
 
     monkeypatch.setattr("src.search.embed", AsyncMock(return_value=[]))
     result = await lookup(1, paid, query="B-tree")
@@ -156,7 +155,7 @@ async def test_rank_fusion_and_semantic_match(archive, vectors, monkeypatch):
     assert result["incomplete"]
 
 
-async def test_index_only_on_search_with_budget(db, vectors):
+async def test_index_only_on_search(db, vectors):
     from test_archive import CHANNEL, post
 
     from src.archive import sent
@@ -173,13 +172,12 @@ async def test_index_only_on_search_with_budget(db, vectors):
         await sent(c, 1, post(42, "Исправленный", 1700000001))
         await sent(c, 1, post(43, "Второй"))
     assert not calls and not requests
-    paid.remaining = lambda: 3 - len(calls)
     result = await lookup(1, paid, query="Исправленный")
-    assert result["incomplete"] and 42 in [row["message_id"] for row in result["posts"]]
-    assert requests == [["Второй"], ["Исправленный"]]
+    assert not result["incomplete"] and 42 in [row["message_id"] for row in result["posts"]]
+    assert requests == [["Второй"], ["Исправленный"], ["Исправленный"]]
     result = await lookup(1, paid, query="Второй")
     assert result["posts"][0]["message_id"] == 43
-    assert len(requests) == 2
+    assert len(requests) == 4
 
 
 async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeypatch):

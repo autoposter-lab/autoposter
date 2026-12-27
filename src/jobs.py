@@ -87,7 +87,6 @@ async def process(bot, item_id):
                 image_model=settings.image_model,
                 api_key=settings.api_key,
                 timeout=settings.timeout,
-                max_calls=settings.max_calls,
                 preview=preview,
             )
     except ValueError as exc:

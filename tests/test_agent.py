@@ -78,7 +78,6 @@ def api(monkeypatch):
             "api_key": "test",
             "paid": paid,
             "timeout": 5,
-            "max_calls": 5,
             "document": None,
             "history": History(),
             "compact_tokens": 200_000,
@@ -204,12 +203,19 @@ async def test_invalid_draft_rejected_after_one_correction(api, blocks):
     assert all(call[2]["output_tokens"] == 5 for call in calls)
 
 
-async def test_call_limit(api):
+async def test_long_read_has_no_request_or_tool_limit(api):
     run, replies, requests, calls = api
-    replies.append(response(tool("draft", blocks=[])))
-    with pytest.raises(ValueError, match="число вызовов"):
-        await run("Напиши пост", max_calls=1)
-    assert len(requests) == len(calls) == 1
+    replies.extend(response(tool("read_file", file_id=2, offset=i * 8000)) for i in range(51))
+    replies.append(response(tool("message", text="Конец")))
+    result = await run(
+        "Прочитай весь текст",
+        timeout=30,
+        compact_tokens=1_000_000,
+        materials=AsyncMock(return_value=[{"id": 2, "name": "Книга", "mime": "text/plain"}]),
+        load_material=AsyncMock(return_value=b"a" * 408000),
+    )
+    assert result.text == "Конец"
+    assert len(requests) == len(calls) == 52
 
 
 @pytest.mark.parametrize("error", [httpx2.ReadTimeout("secret"), httpx2.Response(503)])

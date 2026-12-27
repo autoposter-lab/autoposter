@@ -172,7 +172,7 @@ async def test_saved_context_survives_restart_edit_and_failure(db, api, monkeypa
         )
 
 
-@pytest.mark.parametrize("failure", ["budget", "provider", "calls"])
+@pytest.mark.parametrize("failure", ["budget", "provider"])
 async def test_compaction_failure_does_not_replace_context(db, api, monkeypatch, failure):
     from src.usage import LIMIT
 
@@ -185,8 +185,6 @@ async def test_compaction_failure_does_not_replace_context(db, api, monkeypatch,
     monkeypatch.setattr(settings, "prices", {"gpt-6-luna": (0.1, 0.5)})
     if failure == "budget":
         monkeypatch.setattr(settings, "limit", 0.00001)
-    if failure == "calls":
-        monkeypatch.setattr(settings, "max_calls", 1)
     await receive(bot, event(1, "/start"))
     old = History()
     old.append("Просьба", "Ответ")
@@ -207,8 +205,6 @@ async def test_compaction_failure_does_not_replace_context(db, api, monkeypatch,
     reply = bot.send_message.call_args.args[1]
     if failure == "budget":
         assert reply == LIMIT
-    elif failure == "calls":
-        assert "число вызовов" in reply
     else:
         assert "недоступна" in reply
     async with db.connect() as c:

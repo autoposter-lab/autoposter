@@ -70,12 +70,8 @@ async def lookup(
 
 
 async def hybrid(query: str, params: dict, paid: Callable) -> dict:
-    # Оставляем по вызову на вектор запроса и финальный ответ автору.
-    remaining = getattr(paid, "remaining", lambda: settings.max_calls)
-    budget = remaining() if settings.api_key else 0
-    ready = budget >= 2
-    if budget > 2:
-        ready = await index_pending(params, paid, limit=budget - 2)
+    # При поиске обновляем одну страницу выдачи. Полный архив индексируется при импорте.
+    ready = bool(settings.api_key) and await index_pending(params, paid, limit=10)
 
     async with engine.connect() as c:
         coverage = await one(
