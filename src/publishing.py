@@ -200,13 +200,17 @@ async def preview(c, bot, d, due=None):
         step = "view"
         options = [("now", "Сейчас"), ("plan", "Запланировать"), ("back", "Назад")]
     token = f"{d['version']}.{step}.{secrets.token_urlsafe(12)}"
-    await tell(bot, d, text)
-    await bot.send_rich_message(
-        chat_id=d["owner"],
-        message_thread_id=d["thread"] or None,
-        rich_message=content,
-        reply_markup=buttons(token, options),
-    )
+    try:
+        await tell(bot, d, text)
+        await bot.send_rich_message(
+            chat_id=d["owner"],
+            message_thread_id=d["thread"] or None,
+            rich_message=content,
+            reply_markup=buttons(token, options),
+        )
+    except (exceptions.AiogramError, TimeoutError) as exc:
+        # Только показанный пост получает действующие кнопки. Дату можно ввести ещё раз.
+        raise ValueError("Не удалось показать пост. Попробуйте ещё раз.") from exc
     await run(
         c,
         "UPDATE dialogs SET preview=:t,chosen=:due,waiting=NULL WHERE id=:id",
@@ -262,8 +266,12 @@ async def cancel(c, bot, owner, release_id: int):
         id=release_id,
     ):
         raise ValueError("Отправка уже началась или публикация больше не запланирована.")
-    await card(c, bot, d)
-    await tell(bot, d, "Публикация отменена. Пост сохранён.")
+    # Недоступность чата не должна вернуть отменённую отправку в очередь.
+    try:
+        await card(c, bot, d)
+        await tell(bot, d, "Публикация отменена. Пост сохранён.")
+    except (exceptions.AiogramError, TimeoutError):
+        logging.getLogger(__name__).warning("Не удалось показать отмену выпуска %s", release_id)
 
 
 async def handle(c, bot, d, message, action):
@@ -434,7 +442,6 @@ async def deliver(bot, release_id: int):
                 id=release["dialog"],
                 version=release["version"],
             )
-    await notify(bot, release, text)
     if message:
         try:
             await archive(release, message)
@@ -442,3 +449,5 @@ async def deliver(bot, release_id: int):
             logging.getLogger(__name__).warning(
                 "Не удалось добавить отправленный пост в архив, выпуск %s", release_id
             )
+            text += " Не удалось обновить архив. Добавьте пост через выгрузку канала."
+    await notify(bot, release, text)

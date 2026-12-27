@@ -439,3 +439,59 @@ async def test_selected_pdf_only(db, bot, dialog, monkeypatch):
         assert [b.photo.media.filename for b in (blocks[1], blocks[3])] == ["A.jpg", "B.jpg"]
         assert blocks[-1].document.media.filename == "public.pdf"
         assert blocks[-1].document.media.data == b"public.pdf"
+
+
+async def test_failed_time_preview_cannot_confirm(db, bot, dialog, clock):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog)
+        await press(c, bot, dialog, f"plan:{d['preview']}")
+        before = await load(c, dialog)
+        bot.send_rich_message.side_effect = TimeoutError()
+        with pytest.raises(ValueError, match="показать пост"):
+            await enter(c, bot, dialog, "01.01.2030 18:30")
+        markup = bot.send_rich_message.await_args.kwargs["reply_markup"]
+        after = await load(c, dialog)
+        assert before["preview"] == after["preview"]
+        assert after["waiting"] == "date" and after["chosen"] is None
+        with pytest.raises(ValueError, match="устарел"):
+            await press(c, bot, dialog, markup.inline_keyboard[0][0].callback_data)
+        assert not await one(c, "SELECT id FROM releases")
+
+
+async def test_notification_timeout_does_not_restore_cancelled_release(db, bot, dialog, clock):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog)
+        await press(c, bot, dialog, f"plan:{d['preview']}")
+        d = await enter(c, bot, dialog, "01.01.2030 18:30")
+        await press(c, bot, dialog, f"schedule:{d['preview']}")
+        release = await one(c, "SELECT id FROM releases")
+        bot.send_message.side_effect = TimeoutError()
+        await pub.cancel(c, bot, 42, release["id"])
+    bot.send_rich_message.reset_mock()
+    clock[0] = clock[0].replace(hour=16)
+    await pub.deliver(bot, release["id"])
+    bot.send_rich_message.assert_not_awaited()
+    async with db.connect() as c:
+        assert (await one(c, "SELECT state FROM releases"))["state"] == "cancelled"
+
+
+async def test_archive_failure_keeps_success_and_message_number(db, bot, dialog, monkeypatch):
+    from src import archive
+
+    monkeypatch.setattr(archive, "sent", AsyncMock(side_effect=RuntimeError("test")))
+    release = await queued(db, bot, dialog)
+    bot.send_rich_message.return_value = types.Message.model_validate(
+        {
+            "message_id": 77,
+            "date": 1700000000,
+            "text": "Тест",
+            "chat": {"id": -1000000000015, "type": "channel", "title": "Новости"},
+        }
+    )
+    await pub.deliver(bot, release)
+    await pub.deliver(bot, release)
+    assert bot.send_rich_message.await_count == 2
+    assert "обновить архив" in bot.send_message.await_args.args[1]
+    async with db.connect() as c:
+        row = await one(c, "SELECT * FROM releases")
+        assert row["state"] == "sent" and row["message_id"] == 77
