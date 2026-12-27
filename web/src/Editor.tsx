@@ -7,11 +7,13 @@ import { ArrowLeft } from 'lucide-react'
 import { api, goToChat, ApiError, type Post } from './api'
 import { AttachmentImage, ImagePicker } from './Images'
 import { Toolbar } from './Toolbar'
+import { DocumentPicker } from './DocumentPicker'
 
 type Props = { initial?: Post, back: () => void }
 
 export default function Editor({ initial, back }: Props) {
   const [post, setPost] = useState(initial)
+  const [attachment, setAttachment] = useState(initial?.attachment_id ?? null)
   const [requestId] = useState(() => crypto.randomUUID())
   const uncertain = useRef<string>()
   const [dirty, setDirty] = useState(false)
@@ -44,7 +46,7 @@ export default function Editor({ initial, back }: Props) {
       const document = editor.getJSON()
       if (!post) uncertain.current ??= JSON.stringify(document)
       return post
-        ? api<Post>('/posts/' + post.id, 'PUT', { version: post.version, document, attachment_id: post.attachment_id })
+        ? api<Post>('/posts/' + post.id, 'PUT', { version: post.version, document, attachment_id: attachment })
         : api<Post>('/posts', 'POST', { request_id: requestId, document })
     },
     onSuccess: saved => {
@@ -90,6 +92,9 @@ export default function Editor({ initial, back }: Props) {
       <EditorContent editor={editor} />
     </section>
     {post && !locked && !save.isPending && <ImagePicker editor={editor} files={post.files} />}
+    {post && <DocumentPicker files={post.files} selected={attachment} readOnly={locked || save.isPending}
+      change={id => { setAttachment(id); setDirty(true) }} />}
+    {post && <p>В канал попадут только вставленные изображения и выбранный документ. Вместе до 50 вложений.</p>}
     {!post && <p>Сначала сохраните черновик. Потом отправьте файлы в чат этого поста, и они появятся здесь</p>}
   </>
 }

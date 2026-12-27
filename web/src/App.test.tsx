@@ -245,3 +245,20 @@ it('восстанавливает из JSON два графика между а
   expect([...screen.getByRole('textbox').children].map(el => Boolean(el.querySelector('img'))))
     .toEqual([false, true, false, true])
 })
+
+it('заменяет один документ другим и отправляет только выбранный идентификатор', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const files = [{ id: 33, image: false, name: 'Отчёт.pdf' }, { id: 64, image: false, name: 'Итоги.pdf' }]
+  server.mockResolvedValueOnce(Response.json({ ...example, files }))
+    .mockResolvedValueOnce(Response.json({ ...example, files, attachment_id: 64 }))
+  render(<App />)
+  fireEvent.click(await screen.findByText('Прикрепить документ'))
+  fireEvent.click(screen.getByText('Отчёт.pdf'))
+  fireEvent.click(screen.getByText('Заменить документ'))
+  fireEvent.click(screen.getByText('Итоги.pdf'))
+  fireEvent.click(screen.getByText('Сохранить'))
+  await screen.findByText('Пост сохранён')
+  expect(JSON.parse(server.mock.calls[1][1].body)).toEqual({ version: 3, document: example.document, attachment_id: 64 })
+  fireEvent.click(screen.getByText('Убрать документ'))
+  expect(screen.queryByText('Итоги.pdf')).toBeNull()
+})
