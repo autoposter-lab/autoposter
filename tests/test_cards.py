@@ -22,3 +22,24 @@ async def test_stale(db):
         await save(c, second, 2, None)
         with pytest.raises(ValueError):
             await save(c, second, 2, paragraph("Удалённый"))
+
+
+async def test_published_card(db):
+    from src.db import one, run
+    from src.cards import card, save
+    from src.dialogs import dialog
+    from unittest.mock import AsyncMock
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 2
+    async with db.begin() as c:
+        await run(c, "INSERT INTO users(id) VALUES(9)")
+        d = await save(c, await dialog(c, 9, 0), 0, paragraph("текст"))
+        await one(
+            c,
+            """INSERT INTO releases(dialog,version,channel,state,message_id,document)
+            SELECT id,version,-1001234567890,'sent',23,document FROM dialogs RETURNING id""",
+        )
+        await card(c, bot, d)
+        assert bot.send_message.call_args.kwargs["reply_markup"] is None
+        assert "/23" in bot.send_message.call_args.args[1]

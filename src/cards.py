@@ -1,4 +1,6 @@
 import json
+from zoneinfo import ZoneInfo
+from .config import settings
 
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton as Button
@@ -43,6 +45,24 @@ async def card(c, bot, d):
         ]
         if d["manual"]:
             buttons.append([Button(text="Доработать с ИИ", callback_data=f"ai:{key}")])
+    release = await one(
+        c,
+        """SELECT * FROM releases WHERE dialog=:id AND version=:v
+        AND state IN ('pending','sending','sent') ORDER BY id DESC LIMIT 1""",
+        id=d["id"],
+        v=d["version"],
+    )
+    if release:
+        buttons = []
+        if release["state"] == "sent":
+            number = str(release["channel"])[4:]
+            text = f"Опубликовано: https://t.me/c/{number}/{release['message_id']}"
+        elif release["state"] == "pending" and release["due"]:
+            date = release["due"].astimezone(ZoneInfo(settings.timezone))
+            text = f"Запланировано на {date:%d.%m.%Y %H:%M} {settings.timezone}\n{text[:3900]}"
+            buttons = [[Button(text="Отменить публикацию", callback_data=f"stop:{release['id']}")]]
+        else:
+            text = "Пост отправляется."
     markup = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
     if d["card"]:
         try:
