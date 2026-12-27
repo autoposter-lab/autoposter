@@ -407,3 +407,42 @@ async def test_ambiguous_move_returns_question(api, illustrated):
     assert await run("Перенеси этот график ниже", document=illustrated) == Message(
         text="Какой график куда перенести?"
     )
+
+
+async def test_publication_request_does_not_change_draft(api):
+    run, _, requests, _ = api
+    result = await run(
+        "Опубликуй завтра утром", document={"type": "doc", "content": [paragraph("Пример")]}
+    )
+    assert isinstance(result, Message)
+    assert "предпросмотре" in result.text
+    assert not requests
+
+
+async def test_report_only_does_not_expose_web_or_archive_tools(api):
+    run, replies, requests, _ = api
+    replies.append(response(tool("message", text="Пришлите результаты замеров.")))
+    await run(
+        "Используй только отчёт. На сколько процентов ускорился запрос?",
+        urls=["https://example.org"],
+        materials=AsyncMock(return_value=(["Методика"], [])),
+    )
+    assert {t["name"] for t in requests[0]["tools"]} == {"draft", "message"}
+    assert "example.org" not in str(requests[0]["input"])
+
+
+async def test_article_only_requires_reading_the_page(api, monkeypatch):
+    run, replies, requests, _ = api
+    url = "https://example.org/doc"
+    monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="Данные"))
+    replies.extend(
+        [
+            response(tool("message", text="Непроверенный пересказ")),
+            response(tool("page", url=url)),
+            response(tool("message", text="Итог " + url)),
+        ]
+    )
+    result = await run("Перескажи только эту статью", urls=[url])
+    assert result == Message(text="Итог " + url)
+    assert len(requests) == 3
+    assert "posts" not in [t["name"] for t in requests[0]["tools"]]

@@ -12,10 +12,18 @@ SEARCH = re.compile(
     r"(?=.+? (?:в интернете|в сети|онлайн)\b))",
     re.IGNORECASE,
 )
-PROHIBITED = re.compile(
-    r"\b(?:не (?:ищи|используй|открывай|заходи|надо искать)|без (?:интернета|поиска)|"
-    r"только (?:эт\w+ |из |по )?(?:стать\w*|отч[её]т\w*|файл\w*|документ\w*|архив\w*))",
+ONLY_FILES = re.compile(
+    r"(?:^|[.!?,]\s*|\b(?:используй(?:те)?|учитывай|опирайся)\s+)только (?:эт\w+ |из |на |по )?"
+    r"(?:отч[её]т\w*|файл\w*|документ\w*)",
     re.IGNORECASE,
+)
+NO_WEB = re.compile(
+    r"\b(?:не (?:ищи|открывай|заходи|надо искать)|не используй(?:те)? (?:поиск|интернет|ссылк\w*)|"
+    r"без (?:интернета|поиска|ссылок)|только (?:из |по )?архив\w*)",
+    re.IGNORECASE,
+)
+ONLY_ARTICLE = re.compile(
+    r"\bтолько (?:эт\w+ |по )?(?:стать\w*|страниц\w*|ссылк\w*)", re.IGNORECASE
 )
 PRIVATE = re.compile(
     r"\b(?:эт\w*|мо[еёийюя]\w*|наш\w*|вс[её]|отч[её]т\w*|файл\w*|из него|проект\w*|"
@@ -29,7 +37,7 @@ def links(text: str) -> list[str]:
 
 
 def public_topic(prompt: str) -> str | None:
-    if PROHIBITED.search(prompt):
+    if ONLY_FILES.search(prompt) or NO_WEB.search(prompt) or ONLY_ARTICLE.search(prompt):
         return None
     match = SEARCH.search(prompt)
     if not match:

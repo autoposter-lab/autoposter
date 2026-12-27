@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from .pages import read_page
-from .search import links, public_topic, search
+from .search import NO_WEB, ONLY_ARTICLE, ONLY_FILES, links, public_topic, search
 
 type Paid = Callable[[str, str], AbstractAsyncContextManager[dict]]
 type Materials = Callable[[], Awaitable[tuple[list[str], list[tuple[str, str, bytes]]]]]
@@ -171,6 +172,12 @@ async def generate(
     timeout: int,
     max_calls: int,
 ) -> Message | Draft:
+    if re.match(
+        r"\s*(?:опубликуй(?:те)?|запланируй(?:те)?|отправь(?:те)? в канал)\b", prompt, re.IGNORECASE
+    ):
+        return Message(
+            text="Нажмите «Опубликовать» на карточке поста. В предпросмотре выберите «Сейчас» или «Запланировать»."
+        )
     if not api_key or not model:
         raise ValueError("Модель недоступна. Повторите просьбу позже.")
     try:
@@ -197,7 +204,11 @@ async def generate(
                 ],
                 retries=1,
             )
-            allowed = list(dict.fromkeys(urls + sources))
+            files_only = bool(ONLY_FILES.search(prompt))
+            article_only = bool(ONLY_ARTICLE.search(prompt))
+            allowed = (
+                [] if files_only or NO_WEB.search(prompt) else list(dict.fromkeys(urls + sources))
+            )
             opened: set[str] = set()
             if allowed:
 
@@ -225,7 +236,6 @@ async def generate(
             archive_links: set[str] = set()
             incomplete = False
 
-            @agent.tool_plain(sequential=True)
             async def posts(
                 action: Literal["search", "recent", "read"],
                 query: str = "",
@@ -242,12 +252,15 @@ async def generate(
                 archive_links.update(row["url"] for row in data["posts"] if row.get("url"))
                 return data
 
+            if not files_only and not article_only:
+                agent.tool_plain(sequential=True)(posts)
+
             original = document["content"] if document else []
 
             @agent.output_validator
             def validate(output: Message | Proposal) -> Message | Proposal:
-                if sources and not opened:
-                    raise ModelRetry("Сначала прочитай страницы из поисковой выдачи через page.")
+                if (sources or (article_only and allowed)) and not opened:
+                    raise ModelRetry("Сначала прочитай нужную страницу через page.")
                 if opened:
                     citations = set(links(output.text))
                     if not opened <= citations:
