@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 
 from aiogram.types import InputRichMessage
 
+from .files import attachment
+
 BLOCKS = {"paragraph", "heading", "codeBlock", "bulletList", "orderedList"}
 INLINE = {"text", "hardBreak"}
 CHILDREN = {
@@ -135,6 +137,13 @@ async def render(c, d) -> InputRichMessage:
         raise ValueError("Сначала сохраните пост.")
     validate(document)
     check_limits(document, d["attachment_id"])
-    if d["attachment_id"] or any(n["type"] == "attachmentImage" for n in document["content"]):
-        raise ValueError("Проверьте доступность выбранных вложений.")
-    return InputRichMessage.model_validate({"blocks": [block(n) for n in document["content"]]})
+    blocks = []
+    for node in document["content"]:
+        if node["type"] == "attachmentImage":
+            file = await attachment(c, d["id"], node["attrs"]["attachmentId"], image=True)
+            blocks.append({"type": "photo", "photo": {"type": "photo", "media": file}})
+        else:
+            blocks.append(block(node))
+    if d["attachment_id"] is not None:
+        raise ValueError("Проверьте доступность выбранного документа.")
+    return InputRichMessage.model_validate({"blocks": blocks})

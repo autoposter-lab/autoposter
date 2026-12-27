@@ -357,3 +357,52 @@ async def test_calendar_only_submits_to_original_topic(db, bot, dialog, clock):
         with pytest.raises(ValueError, match="устарел"):
             await pub.choose_time(c, bot, 42, token, "2030-01-01T18:30")
         assert not await one(c, "SELECT id FROM releases")
+
+
+async def material(c, dialog, name, mime):
+    row = await one(
+        c,
+        """INSERT INTO materials(dialog,name,mime,object_key)
+        VALUES(:d,:name,:mime,:name) RETURNING id""",
+        d=dialog,
+        name=name,
+        mime=mime,
+    )
+    return row["id"]
+
+
+async def illustrated(c, dialog):
+    content = []
+    for label in ["A", "B"]:
+        content.extend(paragraph(label)["content"])
+        image = await material(c, dialog, f"{label}.jpg", "image/jpeg")
+        content.append({"type": "attachmentImage", "attrs": {"attachmentId": image}})
+    return {"type": "doc", "content": content}
+
+
+async def test_moved_image_and_missing_file(db, bot, dialog, monkeypatch):
+    from src.agent.generation import build_document
+
+    monkeypatch.setattr("src.files.get", lambda key: key.encode())
+    async with db.begin() as c:
+        doc = await illustrated(c, dialog)
+        moved = build_document([1, 4, 3, 2], doc["content"])
+        d = await save(c, await load(c, dialog), 0, moved)
+        await select(c, bot, dialog)
+        await pub.preview(c, bot, d)
+        data = bot.send_rich_message.await_args.kwargs["rich_message"]
+        assert [b.photo.media.filename for b in data.blocks if b.type == "photo"] == [
+            "B.jpg",
+            "A.jpg",
+        ]
+        assert [b.text for b in data.blocks if b.type == "paragraph"] == [["A"], ["B"]]
+        d = await load(c, dialog)
+        await press(c, bot, dialog, f"now:{d['preview']}")
+        release = await one(c, "SELECT * FROM releases")
+        await run(c, "DELETE FROM materials WHERE name='A.jpg'")
+
+    await pub.deliver(bot, release["id"])
+    bot.send_rich_message.assert_awaited_once()
+    assert "недоступен" in bot.send_message.await_args.args[1]
+    async with db.begin() as c:
+        assert (await load(c, dialog))["document"] == moved
