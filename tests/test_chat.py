@@ -60,3 +60,14 @@ async def test_grant(db, monkeypatch):
     assert bot.send_message.call_args.args == (2, "Нет доступа")
     async with db.connect() as c:
         assert (await one(c, "SELECT count(*) n FROM users"))["n"] == 2
+
+
+async def test_consent(db, monkeypatch):
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "Задание"))
+    assert "OpenAI" in bot.send_message.call_args.args[1]
+    await receive(bot, event(1, "/start"))
+    assert "О чём" in bot.send_message.call_args.args[1]
+    await receive(bot, event(1, "/help"))
+    assert "/new" in bot.send_message.call_args.args[1]

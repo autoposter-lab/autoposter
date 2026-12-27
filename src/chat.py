@@ -1,3 +1,4 @@
+from .onboarding import greet
 from .access import admin, participant
 from .db import engine, one
 
@@ -31,4 +32,7 @@ async def receive(bot, update):
             or action in ("/grant_access", "/revoke_access", "/users")
         ):
             await admin(c, bot, user, message, action)
+            return
+        thread = message.message_thread_id or 0
+        if await greet(c, bot, user, thread, action):
             return
