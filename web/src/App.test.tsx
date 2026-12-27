@@ -109,6 +109,7 @@ it.each([
   render(<App />)
   fireEvent.click(screen.getByText('Мой канал'))
   await screen.findByText(expected)
+  expect(screen.getByText(connected ? /правки бот сохраняет/ : /Одной загрузки файла недостаточно/)).toBeTruthy()
 })
 
 it('даёт отменить публикацию по номеру выпуска даже при дневном лимите', async () => {
