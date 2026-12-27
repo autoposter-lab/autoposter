@@ -1,9 +1,13 @@
-from unittest.mock import AsyncMock
+import json
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 
+import httpx2
 import pytest
+from openai import AsyncOpenAI
 
-from src.db import run
-from src.search import lookup
+from src.db import rows, run
+from src.search import index, lookup
 
 
 @pytest.fixture
@@ -44,3 +48,74 @@ async def test_recent_and_read(archive):
     result = await lookup(2, paid, "read", message_id=4)
     assert result["posts"][0]["text"] == "Чужие индексы"
     paid.assert_not_called()
+
+
+@pytest.fixture
+def vectors(monkeypatch):
+    requests = []
+    calls = []
+
+    async def respond(request):
+        data = json.loads(request.content)
+        requests.append(data["input"])
+        outputs = [
+            {"index": i, "object": "embedding", "embedding": [1.0] + [0.0] * 1535}
+            for i in range(len(data["input"]))
+        ]
+        return httpx2.Response(
+            200,
+            json={
+                "model": data["model"],
+                "object": "list",
+                "usage": {"prompt_tokens": 10, "total_tokens": 10},
+                "data": outputs,
+            },
+        )
+
+    def client(**kwargs):
+        return AsyncOpenAI(
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)), **kwargs
+        )
+
+    @asynccontextmanager
+    async def paid(model, kind):
+        info: dict = {}
+        calls.append((model, kind, info))
+        yield info
+
+    monkeypatch.setattr("src.search.AsyncOpenAI", client)
+    monkeypatch.setattr("src.search.settings.api_key", "test")
+    monkeypatch.setattr(
+        "src.search.tiktoken.get_encoding",
+        lambda encoding: Mock(encode_ordinary=lambda text: list(text.encode())),
+    )
+    return paid, requests, calls
+
+
+async def test_index_versions_and_caption(archive, vectors):
+    paid, requests, calls = vectors
+    await index(1, paid)
+    await index(1, paid)
+    assert requests == [["Индексы B-tree"], ["С индексами поиск быстрее"]]
+    assert calls[0][2] == {"input_tokens": 10, "output_tokens": 0}
+    async with archive.begin() as c:
+        await run(c, "UPDATE posts SET body='Подпись',version=version+1 WHERE message_id=3")
+        await run(c, "UPDATE posts SET body=repeat('a',8192),version=version+1 WHERE message_id=2")
+    await index(1, paid)
+    assert len(requests) == 4
+    assert [len(tokens) for tokens in requests[2]] == [8191, 1]
+    async with archive.connect() as c:
+        saved = await rows(c, "SELECT version,part FROM vectors ORDER BY post,part")
+    assert [(row.version, row.part) for row in saved] == [(1, 0), (2, 0), (2, 1), (2, 0)]
+
+
+async def test_edited_while_embedding(archive, monkeypatch):
+    async def edit(text, paid):
+        async with archive.begin() as c:
+            await run(c, "UPDATE posts SET version=version+1 WHERE owner=1")
+        return [[1.0] * 1536]
+
+    monkeypatch.setattr("src.search.embed", edit)
+    await index(1, AsyncMock())
+    async with archive.connect() as c:
+        assert not await rows(c, "SELECT * FROM vectors")

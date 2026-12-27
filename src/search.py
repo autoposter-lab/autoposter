@@ -1,12 +1,17 @@
 """Поиск в архиве канала. Границы периода включают оба дня по времени приложения."""
 
+import asyncio
+import json
 from collections.abc import Callable
 from datetime import date
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import tiktoken
+from openai import AsyncOpenAI, OpenAIError
+
 from .config import settings
-from .db import engine, rows
+from .db import engine, one, rows, run
 
 SCOPE = """
     FROM posts p JOIN users u ON u.id=p.owner AND u.channel=p.channel
@@ -68,3 +73,77 @@ async def lookup(
     async with engine.connect() as c:
         matches = await rows(c, sql, **params)
     return {"posts": [format_post(row) for row in matches]}
+
+
+MODEL = "text-embedding-3-small"
+MAX_TOKENS = 8191
+
+
+def split_input(text: str) -> list[str] | list[list[int]]:
+    # Токен содержит минимум один байт. Короткие посты отправляем целиком без словаря.
+    if len(text.encode()) <= MAX_TOKENS:
+        return [text]
+    tokens = tiktoken.get_encoding("cl100k_base").encode_ordinary(text)
+    return [tokens[i : i + MAX_TOKENS] for i in range(0, len(tokens), MAX_TOKENS)]
+
+
+async def embed(text: str, paid: Callable) -> list[list[float]]:
+    if not settings.api_key:
+        return []
+    parts = await asyncio.to_thread(split_input, text)
+    async with AsyncOpenAI(
+        api_key=settings.api_key,
+        base_url="https://api.openai.com/v1",
+        max_retries=0,
+        timeout=float(settings.timeout),
+    ) as client:
+        try:
+            async with paid(MODEL, "embedding") as usage:
+                result = await client.embeddings.create(input=parts, model=MODEL)
+                if result.usage:
+                    usage.update(input_tokens=result.usage.prompt_tokens, output_tokens=0)
+        except OpenAIError:
+            return []
+    vectors = sorted(result.data, key=lambda vector: vector.index)
+    if len(vectors) != len(parts) or any(len(v.embedding) != 1536 for v in vectors):
+        return []
+    return [v.embedding for v in vectors]
+
+
+async def index(owner: int, paid: Callable) -> None:
+    async with engine.connect() as c:
+        pending = await rows(
+            c,
+            """
+            SELECT p.id,p.version,p.body FROM posts p
+            JOIN users u ON u.id=p.owner AND u.channel=p.channel
+            WHERE p.owner=:owner AND u.active AND u.started AND btrim(p.body)<>''
+              AND NOT EXISTS (SELECT FROM vectors v WHERE v.post=p.id AND v.version=p.version)
+            ORDER BY p.id
+        """,
+            owner=owner,
+        )
+    for post in pending:
+        vectors = await embed(post.body, paid)
+        if not vectors:
+            return
+        async with engine.begin() as c:
+            # Правка или очистка за время ответа модели делает старые векторы бесполезными.
+            if not await one(
+                c,
+                "SELECT id FROM posts WHERE id=:id AND version=:v FOR UPDATE",
+                id=post.id,
+                v=post.version,
+            ):
+                continue
+            for part, embedding in enumerate(vectors):
+                await run(
+                    c,
+                    """INSERT INTO vectors(post,version,part,embedding)
+                    VALUES (:post,:v,:part,CAST(:embedding AS vector))
+                    ON CONFLICT(post,part) DO UPDATE SET version=excluded.version,embedding=excluded.embedding""",
+                    post=post.id,
+                    v=post.version,
+                    part=part,
+                    embedding=json.dumps(embedding),
+                )
