@@ -1,9 +1,8 @@
 """Рабочая история одной темы. Полный текст переписки остаётся в jobs."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from pydantic import TypeAdapter
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import CompactionRequest, CompactionResult, NativeCompaction
 from pydantic_ai.messages import (
@@ -28,14 +27,19 @@ class History:
 
     @classmethod
     def load(cls, data: bytes, changed: bool) -> "History":
-        if data.startswith(b"["):
-            return cls(ModelMessagesTypeAdapter.validate_json(data), changed)
-        history = _history.validate_json(data)
-        history.document_changed = changed
-        return history
+        messages = ModelMessagesTypeAdapter.validate_json(data)
+        metadata = messages[-1].metadata if messages else None
+        sources = (metadata or {}).pop("search_sources", [])
+        return cls(messages, changed, sources)
 
     def dump(self) -> bytes:
-        return _history.dump_json(self, exclude={"document_changed"})
+        # Формат истории совместим с прежними версиями. Метаданные не входят в запрос.
+        messages = self.messages.copy()
+        if messages and self.sources:
+            last = messages[-1]
+            metadata = {**(last.metadata or {}), "search_sources": self.sources}
+            messages[-1] = replace(last, metadata=metadata)
+        return ModelMessagesTypeAdapter.dump_json(messages)
 
     def append(self, prompt: str, answer: str) -> None:
         # В следующем задании нужны результат правки и ответ автору. Промежуточные
@@ -46,9 +50,6 @@ class History:
                 ModelResponse(parts=[TextPart(answer)]),
             ]
         )
-
-
-_history = TypeAdapter(History)
 
 
 @dataclass(kw_only=True)

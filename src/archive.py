@@ -160,7 +160,7 @@ def parse(m):
             return read(v["text"])
         # Внутри строки фрагменты с разным оформлением примыкают друг к другу.
         # Абзацы, пункты списка и ячейки таблицы разделяем переводом строки.
-        parts = []
+        parts: list[str] = []
         for key in ("blocks", "items", "caption", "rows", "cells"):
             if key not in v:
                 continue

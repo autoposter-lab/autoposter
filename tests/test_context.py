@@ -66,7 +66,7 @@ async def test_history_preserves_prefix_and_omits_file_contents(api):
 
 async def test_compaction_replays_summary_and_preserves_exact_draft(api):
     generate, replies, requests, calls = api
-    history = History(document_changed=False)
+    history = History(document_changed=False, sources=["https://example.org"])
     history.append("Старое задание", "Старый ответ")
     replies.extend(
         [compact(), response(tool("message", text="Понял")), response(tool("message", text="Да"))]
@@ -76,6 +76,7 @@ async def test_compaction_replays_summary_and_preserves_exact_draft(api):
         "Новое задание", history=history, model="gpt-6-luna", compact_tokens=1, document=doc
     )
     assert [c[1] for c in calls] == ["compact", "text"]
+    assert History.load(history.dump(), False).sources == ["https://example.org"]
     assert calls[0][2]["cache_read_tokens"] == 2048
     assert calls[0][2]["cache_write_tokens"] == 512
     assert "Старое задание" in str(requests[0]["input"])
@@ -211,3 +212,36 @@ async def test_compaction_failure_does_not_replace_context(db, api, monkeypatch,
         assert (await one(c, "SELECT messages FROM dialog_contexts")).messages == old.dump()
         assert (await one(c, "SELECT state FROM jobs")).state == "failed"
         assert (await one(c, "SELECT kind FROM expenses")).kind == "compact"
+
+
+async def test_harness_clears_old_results_without_losing_conversation(api):
+    generate, replies, requests, calls = api
+    history = History()
+    history.append("Первый вопрос", "Первый ответ")
+    materials = AsyncMock(return_value=[{"id": 7, "name": "a.txt", "mime": "text/plain"}])
+    text = "".join(str(i) * 8000 for i in range(4))
+    for i in range(4):
+        call = tool("read_file", file_id=7, offset=i * 8000)
+        data = response(call | {"call_id": f"call_{i}"}).json()
+        data["usage"]["input_tokens"] = 100_000 if i == 3 else 10
+        replies.append(httpx2.Response(200, json=data))
+    replies.append(response(tool("message", text="Готово")))
+    await generate(
+        "Изучи текст",
+        history=history,
+        materials=materials,
+        load_material=AsyncMock(return_value=text.encode()),
+        preview=None,
+        compact_tokens=95_000,
+    )
+    assert [c[1] for c in calls] == ["text"] * 5
+    assert "0" * 8000 in str(requests[1]["input"])
+    final = str(requests[-1]["input"])
+    assert "0" * 8000 not in final
+    assert "3" * 8000 in final
+    saved = History.load(history.dump(), False)
+    assert [message.parts[0].content for message in saved.messages[:2]] == [
+        "Первый вопрос",
+        "Первый ответ",
+    ]
+    assert saved.messages[-1].parts[0].content == "Готово"

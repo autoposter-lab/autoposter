@@ -21,6 +21,7 @@ from pydantic_ai.models.openai import OpenAIResponsesModel, OpenAIResponsesModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai_harness.compaction import ClearToolResults
 
 from .editing import Proposal, Text, build_document, document_links
 from .history import History, PostCompaction, blocks
@@ -198,6 +199,7 @@ async def generate(
                 capabilities=[
                     Caching(),
                     CompactionThreshold(tokens=compact_tokens),
+                    ClearToolResults(min_clear_fraction=0.2),
                     PostCompaction(document=document),
                 ],
                 output_type=[
@@ -339,10 +341,12 @@ async def generate(
         output.text = (
             output.text + "\nПоиск по смыслу неполный. Проверьте также по словам."
         ).strip()
-    if result.compactions:
-        # После сжатия продолжаем с резюме и точным состоянием поста.
-        history.messages = [result.all_messages()[result.compactions[-1].part_message_index]]
-        request = json.dumps({**task, **blocks(document)}, ensure_ascii=False)
+    # Локальная очистка инструментов не заменяет переписку резюме.
+    for record in reversed(result.compactions):
+        if record.handler == "native":
+            history.messages = [ModelResponse(parts=[record.part])]
+            request = json.dumps({**task, **blocks(document)}, ensure_ascii=False)
+            break
     history.sources = list(dict.fromkeys(history.sources + found_urls))
     history.document_changed = False
     if isinstance(output, Message):

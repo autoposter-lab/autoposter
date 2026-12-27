@@ -42,7 +42,9 @@ def extract(file: dict, data: bytes, page: int, offset: int, length: int) -> str
 
 
 def document_tool(
-    documents: list[dict], load_material: Callable[[int], Awaitable[bytes]], material_links: set[str]
+    documents: list[dict],
+    load_material: Callable[[int], Awaitable[bytes]],
+    material_links: set[str],
 ):
     files = {f["id"]: f for f in documents}
 
