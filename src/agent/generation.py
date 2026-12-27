@@ -75,6 +75,11 @@ INSTRUCTIONS = """
 Для поста без текста укажи наличие вложения без догадок о его содержимом.
 Для анализа графика вызови image с его номером из images. Назови файл. Если
 не видна подпись оси, опиши видимое и попроси уточнить подпись, не угадывай числа.
+Каждый номер блока attachmentImage из current_blocks верни ровно один раз.
+Состав вложений выбирает автор в редакторе. По просьбе перенести иллюстрацию
+меняй только её положение в последовательности номеров. Если автор просит
+изменить стиль, сохрани положение иллюстраций. При неоднозначности уточни
+в message, какую иллюстрацию куда перенести.
 """
 
 
@@ -89,6 +94,13 @@ def build_document(blocks: list[Text | int], original: list[dict]) -> dict:
             raise ModelRetry("Укажи существующие номера блоков без повторов.")
         used.add(block)
         content.append(original[block - 1])
+    images = {
+        i for i, block_data in enumerate(original, 1) if block_data["type"] == "attachmentImage"
+    }
+    if not images <= used:
+        raise ModelRetry("Верни каждый исходный номер иллюстрации ровно один раз.")
+    if len(content) == len(images):
+        raise ModelRetry("Пост должен содержать текст.")
     return {"type": "doc", "content": content}
 
 
@@ -270,6 +282,10 @@ async def generate(
     except UsageLimitExceeded:
         raise ValueError("Исчерпано число вызовов для задания. Уточните просьбу.") from None
     except UnexpectedModelBehavior:
+        if document and any(b["type"] == "attachmentImage" for b in document["content"]):
+            raise ValueError(
+                "Не удалось сохранить правку с исходными иллюстрациями. Повторите просьбу."
+            ) from None
         raise ValueError("Не удалось сохранить новую версию. Повторите просьбу.") from None
     except (AgentRunError, OpenAIError, UserError):
         raise ValueError("Модель недоступна. Повторите просьбу позже.") from None

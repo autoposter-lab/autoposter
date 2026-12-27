@@ -349,3 +349,61 @@ async def test_image_failure_never_uses_another_provider(api):
     with pytest.raises(ValueError, match="Анализ изображений недоступен"):
         await run("Опиши график", materials=materials)
     assert len(requests) == 2
+
+
+@pytest.fixture
+def illustrated():
+    first = paragraph("Вступление")
+    first["content"][0]["marks"] = [{"type": "italic"}]
+    return {
+        "type": "doc",
+        "content": [
+            first,
+            {"type": "attachmentImage", "attrs": {"attachmentId": 101}},
+            {"type": "attachmentImage", "attrs": {"attachmentId": 202}},
+            paragraph("Запись данных"),
+            paragraph("Длинный вывод"),
+        ],
+    }
+
+
+async def test_move_image_without_reserializing_text(api, illustrated):
+    run, replies, _, _ = api
+    replies.append(response(tool("draft", blocks=[1, 2, 4, 3, 5])))
+    result = await run("Перенеси второй график под абзац про запись данных", document=illustrated)
+    assert result.document["content"] == [illustrated["content"][i] for i in [0, 1, 3, 2, 4]]
+
+
+async def test_edit_text_without_moving_images(api, illustrated):
+    run, replies, _, _ = api
+    replies.append(response(tool("draft", blocks=[1, 2, 3, 4, "Итог"])))
+    result = await run("Сократи только вывод", document=illustrated)
+    assert result.document["content"] == illustrated["content"][:-1] + [paragraph("Итог")]
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        [1, 2, 3, 4, 5, 6],
+        [1, 2, 4, 5],
+        [1, 2, 2, 4, 5],
+        [1, 2, "![график](https://example.org)", 4, 5],
+        [2, 3],
+    ],
+)
+async def test_attachment_changes_rejected(api, illustrated, blocks):
+    run, replies, requests, _ = api
+    before = json.dumps(illustrated)
+    replies.extend([response(tool("draft", blocks=blocks)) for _ in range(2)])
+    with pytest.raises(ValueError, match="иллюстрациями"):
+        await run("Сократи только вывод", document=illustrated)
+    assert len(requests) == 2
+    assert json.dumps(illustrated) == before
+
+
+async def test_ambiguous_move_returns_question(api, illustrated):
+    run, replies, _, _ = api
+    replies.append(response(tool("message", text="Какой график куда перенести?")))
+    assert await run("Перенеси этот график ниже", document=illustrated) == Message(
+        text="Какой график куда перенести?"
+    )
