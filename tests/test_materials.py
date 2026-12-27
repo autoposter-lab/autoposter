@@ -24,6 +24,7 @@ async def test_read_requested_chunk():
     last = await read(7, offset=CHUNK_SIZE)
     assert last == f"notes.md, offset={CHUNK_SIZE}. Конец файла.\nИтог"
     assert texts == [first, last]
+    load.assert_awaited_once_with(7)
 
 
 async def test_pdf_pages():
@@ -59,4 +60,16 @@ async def test_failed_file_does_not_block_others():
     for _ in range(2):
         assert "report.pdf: не удалось прочитать" in await read(12)
     assert not texts
-    assert "notes" in await read(7)
+    assert (await read(7)).endswith("\nnotes")
+
+
+async def test_markdown_utf16_and_custom_range():
+    from src.files import detect
+
+    data = ("Я" * 9000 + "Итог").encode("utf-16")
+    assert detect("заметки.markdown", data) == NOTES["mime"]
+    read = document_tool([NOTES], AsyncMock(return_value=data), [])
+    assert (await read(7, length=10000)).endswith("Итог")
+    assert "offset=9002" in await read(7, offset=9000, length=2)
+    with pytest.raises(ValueError):
+        detect("binary.txt", b"abc\x00")

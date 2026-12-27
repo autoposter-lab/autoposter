@@ -5,10 +5,12 @@ from collections.abc import Awaitable, Callable
 
 from pydantic_ai import ModelRetry
 
+from ..files import decode_text
+
 CHUNK_SIZE = 8_000
 
 
-def extract(file: dict, data: bytes, page: int, offset: int) -> str:
+def extract(file: dict, data: bytes, page: int, offset: int, length: int) -> str:
     name = file["name"]
     pages = 1
     if file["mime"] == "application/pdf":
@@ -23,12 +25,12 @@ def extract(file: dict, data: bytes, page: int, offset: int) -> str:
             if not text:
                 text = "На странице нет текстового слоя. Попросите PDF с текстом."
     else:
-        text = data.decode("utf-8-sig")
+        text = decode_text(data)
 
     if offset and offset >= len(text):
         raise ModelRetry(f"{name} содержит символов: {len(text)}. Укажи меньший offset.")
 
-    end = offset + CHUNK_SIZE
+    end = offset + length
     if end < len(text):
         continuation = f"Далее: page={page}, offset={end}"
     elif page < pages:
@@ -43,17 +45,29 @@ def document_tool(
 ):
     files = {f["id"]: f for f in documents}
 
-    async def read_file(file_id: int, page: int = 1, offset: int = 0) -> str:
-        """Прочитай документ по id из documents. Для PDF укажи страницу с 1, offset в символах с 0."""
+    # Объект зашифрован целиком. Для продолжения держим последний файл до конца задания.
+    cached_id: int | None = None
+    data = b""
+
+    async def read_file(
+        file_id: int, page: int = 1, offset: int = 0, length: int = CHUNK_SIZE
+    ) -> str:
+        """Прочитай файл из documents. page для PDF с 1, offset с 0, length до 64000 символов."""
+        nonlocal cached_id, data
         file = files.get(file_id)
         if not file:
             raise ModelRetry("Укажи id из documents.")
+        if not 1 <= length <= 64_000:
+            raise ModelRetry("Укажи length от 1 до 64000 символов.")
         if page < 1 or offset < 0 or (page != 1 and file["mime"] != "application/pdf"):
             raise ModelRetry("Первая страница 1, первый offset 0. Страницы есть только в PDF.")
         try:
-            data = await load_material(file_id)
-            content = await asyncio.to_thread(extract, file, data, page, offset)
+            if cached_id != file_id:
+                data = await load_material(file_id)
+                cached_id = file_id
+            content = await asyncio.to_thread(extract, file, data, page, offset, length)
         except (OSError, ValueError, RuntimeError):
+            cached_id = None
             return (
                 f"{file['name']}: не удалось прочитать. Попросите файл TXT, MD или PDF с текстом."
             )

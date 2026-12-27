@@ -49,12 +49,20 @@ async def remove_files(c, owner):
         )
 
 
+def decode_text(data: bytes) -> str:
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    text = data.decode(encoding)
+    if not text or "\x00" in text:
+        raise ValueError("Нужен текстовый файл.")
+    return text
+
+
 def detect(name, data):
     ext = Path(name).suffix.lower()
     if not data or len(data) > settings.file_limit:
         raise ValueError("Пустой или слишком большой файл.")
-    if ext in (".txt", ".md") and b"\x00" not in data:
-        data.decode("utf-8-sig")
+    if ext in (".txt", ".md", ".markdown"):
+        decode_text(data)
         return "text/plain" if ext == ".txt" else "text/markdown"
     if ext == ".pdf" and data.startswith(b"%PDF-"):
         import pymupdf
