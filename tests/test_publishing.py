@@ -162,6 +162,7 @@ async def test_delivery_matches_preview_once(db, bot, dialog, manual, monkeypatc
         row = await one(c, "SELECT * FROM releases")
         assert row["message_id"] == 77 and row["state"] == "sent" and row["attempt"] == 1
         assert (await load(c, dialog))["published"] == 1
+        assert not (await load(c, dialog))["manual"]
     assert "Новости" in bot.send_message.await_args.args[1]
     archive.assert_awaited_once()
 
@@ -175,3 +176,40 @@ async def test_revoked_after_preview(db, bot, dialog):
     assert bot.send_rich_message.await_count == 1
     async with db.begin() as c:
         assert (await one(c, "SELECT state FROM releases"))["state"] == "failed"
+
+
+@pytest.mark.parametrize("failure", ["failed", "unknown", "crash"])
+async def test_failure_does_not_repeat(db, bot, dialog, failure):
+    from asyncio import CancelledError
+
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMessage
+
+    release = await queued(db, bot, dialog)
+    bot.send_rich_message.side_effect = {
+        "failed": TelegramBadRequest(
+            method=SendMessage(chat_id=42, text="post"), message="Bad Request"
+        ),
+        "unknown": TimeoutError(),
+        "crash": CancelledError(),
+    }[failure]
+    if failure == "crash":
+        with pytest.raises(CancelledError):
+            await pub.deliver(bot, release)
+        async with db.begin() as c:
+            assert (await one(c, "SELECT state FROM releases"))["state"] == "sending"
+    else:
+        await pub.deliver(bot, release)
+    await pub.deliver(bot, release)
+    assert bot.send_rich_message.await_count == 2
+    async with db.begin() as c:
+        assert (await load(c, dialog))["document"] == paragraph("Тест")
+        row = await one(c, "SELECT * FROM releases")
+        assert row["message_id"] is None
+        if failure == "failed":
+            assert row["state"] == "failed" and "Bad Request" in bot.send_message.await_args.args[1]
+        else:
+            assert (
+                row["state"] == "unknown"
+                and "Проверьте канал" in bot.send_message.await_args.args[1]
+            )

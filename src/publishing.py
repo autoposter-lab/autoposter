@@ -1,9 +1,11 @@
 """Подключение канала и публикация из личной темы автора."""
 
+import logging
 import secrets
 
-from aiogram import types
+from aiogram import exceptions, types
 from aiogram.exceptions import TelegramAPIError
+from sqlalchemy.exc import SQLAlchemyError
 
 from .cards import card
 from .db import engine, one, run
@@ -225,47 +227,93 @@ async def archive(release, message):
             await sent(c, user["id"], message)
 
 
+def unknown(name):
+    return (
+        f"Не удалось подтвердить доставку в канал «{name}». "
+        "Проверьте канал перед повторной публикацией. Автоматически повторять отправку не буду."
+    )
+
+
+def rejection(exc):
+    if isinstance(exc, exceptions.TelegramRetryAfter):
+        return f"Telegram ограничил частоту отправок. Подождите {exc.retry_after} с."
+    if isinstance(exc, exceptions.TelegramForbiddenError):
+        return "Telegram запретил отправку. Проверьте права бота в канале."
+    if isinstance(exc, exceptions.TelegramEntityTooLarge):
+        return "Telegram отклонил слишком большой файл."
+    if isinstance(exc, exceptions.TelegramBadRequest):
+        return f"Telegram отклонил пост. {exc.message[:250]}"
+    if isinstance(exc, exceptions.TelegramNotFound):
+        return "Telegram не нашёл канал."
+    return None
+
+
 async def deliver(bot, release_id: int):
     async with engine.begin() as c:
         user, release = await locked_release(c, release_id)
-        if not release or release["state"] != "pending":
+        if not release or release["state"] not in {"pending", "sending"}:
             return
-        if not user["active"] or not user["started"]:
-            await run(c, "UPDATE releases SET state='failed' WHERE id=:id", id=release_id)
-            return
-        try:
-            if not user["connected"] or user["channel"] != release["channel"]:
-                raise ValueError("Проверьте подключение канала.")
-            await rights(bot, user["id"], release["channel"])
-            content = await render(c, {**release, "id": release["dialog"]})
-        except ValueError as exc:
-            await run(c, "UPDATE releases SET state='failed' WHERE id=:id", id=release_id)
-            await tell(bot, release, f"Пост не отправлен. {exc}")
-            return
-
+        if release["state"] == "sending":
+            # Обработчик был остановлен после фиксации начала вызова. Повторять его нельзя.
+            state, reason = "unknown", unknown(user["name"])
+        elif not user["active"] or not user["started"]:
+            state, reason = "failed", "Нет доступа"
+        else:
+            try:
+                if not user["connected"] or user["channel"] != release["channel"]:
+                    raise ValueError("Проверьте подключение канала.")
+                await rights(bot, user["id"], release["channel"])
+                content = await render(c, {**release, "id": release["dialog"]})
+                state, reason = "sending", None
+            except ValueError as exc:
+                state, reason = "failed", f"Пост не отправлен. {exc}"
         # Сначала фиксируем начало необратимого вызова, чтобы повтор задания его не дублировал.
         await run(
-            c, "UPDATE releases SET state='sending',attempt=attempt+1 WHERE id=:id", id=release_id
+            c,
+            "UPDATE releases SET state=:s,attempt=attempt+:n WHERE id=:id",
+            s=state,
+            n=int(state == "sending"),
+            id=release_id,
         )
+    if reason:
+        await notify(bot, release, reason)
+        return
 
-    message = await bot.send_rich_message(chat_id=release["channel"], rich_message=content)
+    message = None
+    try:
+        message = await bot.send_rich_message(chat_id=release["channel"], rich_message=content)
+        state = "sent"
+        text = f"Пост опубликован в канале «{user['name']}»."
+        if url := message.get_url():
+            text += f" {url}"
+    except (exceptions.AiogramError, TimeoutError, OSError) as exc:
+        refusal = rejection(exc)
+        state = "failed" if refusal else "unknown"
+        text = refusal or unknown(user["name"])
+
     async with engine.begin() as c:
         user, current = await locked_release(c, release_id)
         if not current:
             return
         await run(
             c,
-            "UPDATE releases SET state='sent',message_id=:m WHERE id=:id",
+            "UPDATE releases SET state=:s,message_id=:m WHERE id=:id",
+            s=state,
             id=release_id,
-            m=message.message_id,
+            m=message.message_id if message else None,
         )
-        await run(
-            c,
-            "UPDATE dialogs SET published=:version WHERE id=:id",
-            id=release["dialog"],
-            version=release["version"],
-        )
-    url = message.get_url()
-    text = f"Пост опубликован в канале «{user['name']}»."
-    await notify(bot, release, f"{text} {url}" if url else text)
-    await archive(release, message)
+        if message:
+            await run(
+                c,
+                "UPDATE dialogs SET published=:version,manual=false WHERE id=:id AND version=:version",
+                id=release["dialog"],
+                version=release["version"],
+            )
+    await notify(bot, release, text)
+    if message:
+        try:
+            await archive(release, message)
+        except (SQLAlchemyError, ValueError, RuntimeError, OSError):
+            logging.getLogger(__name__).warning(
+                "Не удалось добавить отправленный пост в архив, выпуск %s", release_id
+            )
