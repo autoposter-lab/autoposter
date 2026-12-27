@@ -42,15 +42,21 @@ async def process(bot, item_id):
         if saved:
             history = History.load(saved["messages"], saved["version"] != job["current_version"])
         if not saved or saved["model"] != settings.model:
-            # При обновлении и смене модели возобновляем тему из обычной переписки.
+            # Резюме прежней модели нельзя перенести. Берём последние полные пары
+            # реплик в пределах порога, считая байты UTF-8 верхней оценкой токенов.
             history = History(sources=history.sources)
-            for row in await rows(
+            recent = await rows(
                 c,
-                """SELECT prompt,answer FROM jobs WHERE dialog=:d
-                AND id<:id AND state='done' ORDER BY id""",
+                """SELECT prompt,answer FROM (
+                    SELECT id,prompt,answer,
+                        sum(octet_length(prompt)+octet_length(answer)) OVER (ORDER BY id DESC) AS bytes
+                    FROM jobs WHERE dialog=:d AND id<:id AND state='done'
+                ) AS recent WHERE bytes<=:budget ORDER BY id""",
                 d=job["dialog"],
                 id=item_id,
-            ):
+                budget=settings.compact_tokens,
+            )
+            for row in recent:
                 history.append(row["prompt"], row["answer"])
         links = await rows(
             c,

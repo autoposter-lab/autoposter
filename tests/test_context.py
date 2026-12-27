@@ -245,3 +245,38 @@ async def test_harness_clears_old_results_without_losing_conversation(api):
         "Первый ответ",
     ]
     assert saved.messages[-1].parts[0].content == "Готово"
+
+
+async def test_model_switch_restores_recent_turns_without_old_summary(db, api, monkeypatch):
+    _, replies, requests, _ = api
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "api_key", "test")
+    monkeypatch.setattr(settings, "admins", [1])
+    monkeypatch.setattr(settings, "compact_tokens", 20_000)
+    monkeypatch.setattr(settings, "model", "gpt-6-luna")
+    await receive(bot, event(1, "/start"))
+    old = History(sources=["https://example.org/guide"])
+    old.append("Прежняя модель", "Чужой формат резюме")
+    async with db.begin() as c:
+        d = await one(c, "INSERT INTO dialogs(owner,thread) VALUES(1,7) RETURNING id")
+        await run(
+            c, "INSERT INTO dialog_contexts VALUES(:d,'older',0,:data)", d=d.id, data=old.dump()
+        )
+        await run(
+            c,
+            """INSERT INTO jobs(dialog,prompt,answer,state) VALUES
+            (:d,'Давний вопрос',repeat('x',21000),'done'),(:d,'Последний вопрос','Вчера','done')""",
+            d=d.id,
+        )
+    await receive(bot, event(1, "Продолжай", 7))
+    async with db.connect() as c:
+        item = await one(c, "SELECT id FROM jobs WHERE state='queued'")
+    replies.append(response(tool("message", text="Хорошо")))
+    await process(bot, item.id)
+    content = str(requests[-1]["input"])
+    assert "Давний вопрос" not in content and "Чужой формат" not in content
+    assert "Последний вопрос" in content and "Вчера" in content
+    async with db.connect() as c:
+        saved = await one(c, "SELECT messages FROM dialog_contexts")
+        assert History.load(saved.messages, False).sources == old.sources
+        assert (await one(c, "SELECT count(*) n FROM jobs")).n == 3
