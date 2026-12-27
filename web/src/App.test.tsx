@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App } from './App'
 import { loginHint } from './api'
 
@@ -39,4 +39,61 @@ it('из карточки запрашивает только этот пост 
   render(<App />)
   await screen.findByText(loginHint)
   expect(server.mock.calls.map(([url]) => url)).toEqual(['/api/posts/8'])
+})
+
+async function typeText(text: string) {
+  const box = await screen.findByRole('textbox')
+  box.textContent = text
+  fireEvent.input(box)
+  const save = screen.getByText('Сохранить').closest('button')!
+  await waitFor(() => expect(save.disabled).toBe(false))
+  return save
+}
+
+const example = {
+  id: 8, version: 3, title: 'Индексы', status: 'draft', attachment_id: null,
+  document: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Введение' }] }] },
+}
+
+it('сохраняет тот же идентификатор при повторной попытке после потери ответа', async () => {
+  server.mockResolvedValueOnce(Response.json([])).mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(Response.json(example))
+  render(<App />)
+  fireEvent.click(await screen.findByText('Создать пост'))
+  const save = await typeText('Введение')
+  fireEvent.click(save)
+  await screen.findByText(/Сохранение не подтверждено/)
+  expect(server).toHaveBeenCalledTimes(2)
+  fireEvent.click(save)
+  await screen.findByText('Пост сохранён')
+  expect(server.mock.calls[1][1].body).toEqual(server.mock.calls[2][1].body)
+  expect(JSON.parse(server.mock.calls[2][1].body)).toMatchObject({
+    request_id: expect.any(String), document: example.document,
+  })
+})
+
+it('оставляет ручные правки при конфликте версий и предупреждает при выходе', async () => {
+  history.replaceState(null, '', '/?post=8')
+  server.mockResolvedValueOnce(Response.json(example))
+    .mockResolvedValueOnce(Response.json({ detail: 'Пост изменился.' }, { status: 409 }))
+  vi.stubGlobal('confirm', vi.fn(() => false))
+  render(<App />)
+  await screen.findByText('Введение')
+  fireEvent.click(await typeText('Мой вывод'))
+  await screen.findByText(/Скопируйте/)
+  expect(JSON.parse(server.mock.calls[1][1].body).version).toBe(3)
+  fireEvent.click(screen.getByText('Мои посты'))
+  expect(window.confirm).toHaveBeenCalledOnce()
+  expect(screen.getByRole('textbox').textContent).toBe('Мой вывод')
+})
+
+it('не создаёт тему повторно без нажатия после ошибки Telegram', async () => {
+  const detail = 'Не удалось создать тему для поста. Текст остался в редакторе'
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ detail }, { status: 502 }))
+  render(<App />)
+  fireEvent.click(await screen.findByText('Создать пост'))
+  fireEvent.click(await typeText('Мой черновик'))
+  await screen.findByText(detail)
+  expect(screen.getByRole('textbox').textContent).toBe('Мой черновик')
+  expect(server).toHaveBeenCalledTimes(2)
 })

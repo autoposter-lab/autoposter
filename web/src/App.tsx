@@ -1,13 +1,18 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { AppRoot, Spinner } from '@telegram-apps/telegram-ui'
-import { ArrowLeft, ChevronRight, FilePenLine } from 'lucide-react'
+import { AppRoot, Button, Spinner } from '@telegram-apps/telegram-ui'
+import { ArrowLeft, Plus, ChevronRight, FilePenLine } from 'lucide-react'
 import { api, loginHint, type Post } from './api'
 
-function Drafts({ open }: { open: (id: number) => void }) {
+const Editor = lazy(() => import('./Editor'))
+
+function Drafts({ open }: { open: (id: number | 'new') => void }) {
   const posts = useQuery({ queryKey: ['draft'], queryFn: () => api<Post[]>('/posts?status=draft') })
   return <>
-    <h1>Мои посты</h1>
+    <header>
+      <h1>Мои посты</h1>
+      <Button before={<Plus size={18} />} onClick={() => open('new')}>Создать пост</Button>
+    </header>
     <h2>Черновики</h2>
     {posts.isPending && <Spinner size="m" />}
     {posts.error && <p role="alert">{posts.error.message}</p>}
@@ -25,12 +30,12 @@ function Drafts({ open }: { open: (id: number) => void }) {
 }
 
 function Draft({ id, back }: { id: number, back: () => void }) {
-  const post = useQuery({ queryKey: ['post', id], queryFn: () => api<Post>('/posts/' + id) })
+  const post = useQuery({ queryKey: ['post', id], refetchOnWindowFocus: false, queryFn: () => api<Post>('/posts/' + id) })
+  if (post.data) return <Editor initial={post.data} back={back} />
   return <>
     <button onClick={back}><ArrowLeft />Мои посты</button>
     {post.isPending && <Spinner size="m" />}
     {post.error && <p role="alert">{post.error.message}</p>}
-    {post.data && <section>{post.data.title}</section>}
   </>
 }
 
@@ -41,13 +46,14 @@ export function App() {
       mutations: { retry: false, networkMode: 'always' },
     },
   }))
-  const [id, open] = useState(() => Number(new URLSearchParams(location.search).get('post')))
+  const [id, open] = useState<number | 'new'>(() => Number(new URLSearchParams(location.search).get('post')))
   return <AppRoot>
     <QueryClientProvider client={client}>
-      <main>
+      <main><Suspense fallback={<Spinner size="m" />}>
         {!window.Telegram?.WebApp.initData ? <p role="alert">{loginHint}</p>
+          : id === 'new' ? <Editor back={() => open(0)} />
           : id ? <Draft id={id} back={() => open(0)} /> : <Drafts open={open} />}
-      </main>
+      </Suspense></main>
     </QueryClientProvider>
   </AppRoot>
 }

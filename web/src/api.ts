@@ -1,3 +1,5 @@
+import type { JSONContent } from '@tiptap/core'
+
 declare global {
   interface Window {
     Telegram?: {
@@ -5,6 +7,8 @@ declare global {
         initData: string
         ready(): void
         expand(): void
+        enableClosingConfirmation?(): void
+        disableClosingConfirmation?(): void
       }
     }
   }
@@ -45,4 +49,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
 export type Post = {
   id: number
   title: string
+  document: JSONContent
+  version: number
+  status: "draft" | "scheduled" | "published"
+  attachment_id: number | null
 }
