@@ -36,3 +36,11 @@ async def enqueue(c, kind, item_id, *, dialog=None, due=None):
 async def worker():
     async with queue.open_async():
         await queue.run_worker_async(concurrency=4)
+
+
+@queue.periodic(cron="* * * * *")
+@queue.task(name="recover")
+async def recover(timestamp: int):
+    for job in await queue.job_manager.get_stalled_jobs(seconds_since_heartbeat=90):
+        if job.task_name == "work":
+            await queue.job_manager.retry_job(job)

@@ -1,0 +1,120 @@
+from functools import partial
+from . import agent
+from .config import settings
+from .cards import save, card, plain
+from .db import engine, one, rows, run
+from .usage import meter
+
+
+async def process(bot, item_id):
+    async with engine.begin() as c:
+        job = await one(
+            c,
+            """SELECT j.*,d.owner,d.thread,d.document,d.attachment_id,d.version AS current_version
+            FROM jobs j JOIN dialogs d ON d.id=j.dialog JOIN users u ON u.id=d.owner
+            WHERE j.id=:id AND u.active AND u.started AND j.state IN ('queued','working','paid')
+            FOR UPDATE OF j""",
+            id=item_id,
+        )
+        if not job:
+            return
+        owner = job["owner"]
+        attempt = job["attempt"] + 1
+        if job["state"] == "paid":
+            await run(c, "UPDATE jobs SET state='failed' WHERE id=:id", id=item_id)
+        else:
+            await run(
+                c,
+                "UPDATE jobs SET attempt=:a,state='working',version=:v WHERE id=:id",
+                a=attempt,
+                v=job["current_version"],
+                id=item_id,
+            )
+        history = await rows(
+            c,
+            """SELECT prompt,answer FROM jobs WHERE dialog=:d
+            AND id<:id AND state='done' ORDER BY id""",
+            d=job["dialog"],
+            id=item_id,
+        )
+        links = await rows(
+            c,
+            """SELECT name FROM materials WHERE dialog=:d AND id<=:cutoff AND mime='url' ORDER BY id""",
+            d=job["dialog"],
+            cutoff=job["cutoff"],
+        )
+    if job["state"] == "paid":
+        await bot.send_message(
+            owner,
+            "Ответ модели не подтверждён. Повторите просьбу.",
+            message_thread_id=job["thread"] or None,
+        )
+        return
+    from .files import materials
+
+    async def lookup(*args, **kwargs):
+        from .search import lookup as search
+
+        return await search(*args, **kwargs)
+
+    paid = meter(owner, "generate", item_id, attempt)
+    result = None
+    error = ""
+    try:
+        result = await agent.generate(
+            job["prompt"],
+            history=[(r["prompt"], r["answer"]) for r in history],
+            document=job["document"],
+            urls=[r["name"] for r in links],
+            materials=partial(materials, owner, job["dialog"], job["cutoff"]),
+            archive=partial(lookup, owner, paid),
+            paid=paid,
+            model=settings.model,
+            image_model=settings.image_model,
+            api_key=settings.api_key,
+            timeout=settings.timeout,
+            max_calls=settings.max_calls,
+        )
+    except ValueError as exc:
+        error = str(exc)
+    except Exception:
+        error = "Не удалось обработать задание. Повторите просьбу."
+    async with engine.begin() as c:
+        if not await one(
+            c, "SELECT id FROM users WHERE id=:id AND active AND started FOR UPDATE", id=owner
+        ):
+            return
+        d = await one(
+            c,
+            "SELECT * FROM dialogs WHERE id=:id AND owner=:o FOR UPDATE",
+            id=job["dialog"],
+            o=owner,
+        )
+        if not d or not await one(
+            c,
+            """SELECT id FROM jobs WHERE id=:id AND attempt=:a
+            AND state IN ('working','paid') FOR UPDATE""",
+            id=item_id,
+            a=attempt,
+        ):
+            return
+        answer = result.text if result else ""
+        if isinstance(result, agent.Draft):
+            try:
+                fresh = await save(
+                    c, d, job["current_version"], result.document, job["attachment_id"]
+                )
+                await card(c, bot, fresh)
+                answer = plain(result.document)
+            except ValueError as exc:
+                error = str(exc)
+        await run(
+            c,
+            "UPDATE jobs SET state=:state,answer=:answer WHERE id=:id",
+            state="failed" if error else "done",
+            answer=None if error else answer,
+            id=item_id,
+        )
+        text = error or (result.text if result else "")
+        for i in range(0, len(text), 4000):
+            await bot.send_message(owner, text[i : i + 4000], message_thread_id=d["thread"] or None)

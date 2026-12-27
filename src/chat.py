@@ -1,3 +1,6 @@
+from .cards import edit_action
+from .dialogs import dialog, name_topic
+from .queue import enqueue
 from .dialogs import new_topic
 from .onboarding import greet
 from .access import admin, participant
@@ -40,3 +43,37 @@ async def receive(bot, update):
         if action == "/new":
             await new_topic(c, bot, owner, thread)
             return
+        d = await dialog(c, owner, thread)
+        try:
+            await route(c, bot, d, message, action)
+        except ValueError as exc:
+            await bot.send_message(owner, str(exc), message_thread_id=thread or None)
+
+
+async def route(c, bot, d, message, action):
+    owner, thread = d["owner"], d["thread"] or None
+    if action == "keep":
+        return
+    if action.startswith(("delete:", "erase:", "ai:")):
+        await edit_action(c, bot, d, action)
+        return
+    if action or message.chat_shared or d["waiting"] == "date":
+        from .publishing import handle
+
+        if await handle(c, bot, d, message, action):
+            return
+    if action:
+        return
+    text = message.text or message.caption or ""
+    if not text.strip():
+        return
+    await name_topic(c, bot, d, text)
+    job = await one(
+        c,
+        """INSERT INTO jobs(dialog,prompt,cutoff)
+        SELECT :d,:text,coalesce(max(id),0) FROM materials WHERE dialog=:d RETURNING id""",
+        d=d["id"],
+        text=text,
+    )
+    await enqueue(c, "generate", job["id"], dialog=d["id"])
+    await bot.send_message(owner, "Задание принято.", message_thread_id=thread)

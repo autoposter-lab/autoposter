@@ -87,3 +87,33 @@ async def test_topics(db, monkeypatch):
         assert bot.send_message.call_args.kwargs["message_thread_id"] == thread
     await receive(bot, event(1, "/new"))
     assert "Не удалось" in bot.send_message.call_args.args[1]
+
+
+async def test_jobs(db, monkeypatch):
+    from src import agent
+    from src.jobs import process
+    from src.cards import paragraph
+    from src.db import rows
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 15
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    for text, thread in [("Начало", 2), ("Вывод", 2), ("Вопрос", 3)]:
+        await receive(bot, event(1, text, thread))
+    async with db.connect() as c:
+        jobs = await rows(c, "SELECT * FROM jobs ORDER BY id")
+    mock = AsyncMock(
+        side_effect=[
+            agent.Message(text="Ответ"),
+            agent.Draft(paragraph("А"), ""),
+            agent.Draft(paragraph("Б"), ""),
+        ]
+    )
+    monkeypatch.setattr(agent, "generate", mock)
+    for i in [2, 0, 1]:
+        await process(bot, jobs[i]["id"])
+    assert mock.await_args_list[1].kwargs["history"] == []
+    assert mock.await_args_list[2].kwargs["history"] == [("Начало", "А")]
+    assert mock.await_args_list[2].kwargs["document"] == paragraph("А")
+    assert bot.edit_message_text.call_args.args[0] == "Б"
