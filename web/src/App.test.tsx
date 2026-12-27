@@ -14,6 +14,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -81,6 +82,7 @@ it('оставляет ручные правки при конфликте ве�
   history.replaceState(null, '', '/?post=8')
   server.mockResolvedValueOnce(Response.json(example))
     .mockResolvedValueOnce(Response.json({ detail: 'Пост изменился.' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...example, version: 4 }))
   vi.stubGlobal('confirm', vi.fn(() => false))
   render(<App />)
   await screen.findByText('Введение')
@@ -90,6 +92,109 @@ it('оставляет ручные правки при конфликте ве�
   fireEvent.click(screen.getByText('Мои посты'))
   expect(window.confirm).toHaveBeenCalledOnce()
   expect(screen.getByRole('textbox').textContent).toBe('Мой вывод')
+})
+
+it('после потери ответа PUT сверяет версию, текст и вложения с сервером', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const document = { content: [{ content: [{ text: 'Правка', type: 'text' }], type: 'paragraph' }], type: 'doc' }
+  server.mockResolvedValueOnce(Response.json(example))
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...example, document, version: 4 }))
+  render(<App />)
+  const save = await typeText('Правка')
+  fireEvent.click(save)
+  await screen.findByText(/Сохранение не подтверждено/)
+  fireEvent.click(save)
+  await screen.findByText('Пост сохранён')
+  expect(server.mock.calls.map(([, options]) => options.method)).toEqual(['GET', 'PUT', 'PUT', 'GET'])
+  expect(save.disabled).toBe(true)
+})
+
+it('не считает пост сохранённым, если при том же тексте у него другой документ', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const files = [{ id: 33, image: false, name: 'Отчёт.pdf' }]
+  server.mockResolvedValueOnce(Response.json({ ...example, files }))
+    .mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ...example, version: 4, files }))
+  render(<App />)
+  fireEvent.click(await screen.findByText('Прикрепить документ'))
+  fireEvent.click(screen.getByText('Отчёт.pdf'))
+  fireEvent.click(screen.getByText('Сохранить'))
+  await screen.findByText(/Скопируйте/)
+  expect(screen.getByText('Отчёт.pdf')).toBeTruthy()
+  expect(screen.queryByText('Пост сохранён')).toBeNull()
+})
+
+const account = { headers: { 'X-Editor-Account': '42:100' } }
+
+it('при 401 по просьбе автора сохраняет копию и восстанавливает вложение после входа', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const files = [{ id: 33, image: false, name: 'Отчёт.pdf' }]
+  const post = { ...example, files }
+  server.mockResolvedValueOnce(Response.json(post, account))
+    .mockResolvedValueOnce(Response.json({}, { status: 401 }))
+    .mockResolvedValueOnce(Response.json(post, { headers: { 'X-Editor-Account': '42:200' } }))
+    .mockResolvedValueOnce(Response.json({ ...post, version: 4 }, account))
+    .mockResolvedValueOnce(Response.json(post, account))
+    .mockResolvedValueOnce(Response.json({ ...post, version: 4, attachment_id: 33 }))
+  render(<App />)
+  await typeText('Новый вывод')
+  fireEvent.click(screen.getByText('Прикрепить документ'))
+  fireEvent.click(screen.getByText('Отчёт.pdf'))
+  fireEvent.click(screen.getByText('Сохранить'))
+  await screen.findByText(loginHint)
+  expect(localStorage.length).toBe(0)
+  fireEvent.click(screen.getByText('Сохранить копию на устройстве'))
+  await screen.findByText(/Копия сохранена/)
+  cleanup()
+  render(<App />)
+  await screen.findByText('Введение')
+  expect(screen.queryByText('Восстановить правки')).toBeNull()
+  cleanup()
+  render(<App />)
+  expect((await screen.findByLabelText('Текст старой копии') as HTMLTextAreaElement).value).toBe('Новый вывод')
+  expect(screen.queryByText('Восстановить правки')).toBeNull()
+  cleanup()
+  render(<App />)
+  fireEvent.click(await screen.findByText('Восстановить правки'))
+  expect(screen.getByRole('textbox').textContent).toBe('Новый вывод')
+  expect(screen.getByText('Отчёт.pdf')).toBeTruthy()
+  fireEvent.click(screen.getByText('Сохранить'))
+  await screen.findByText('Пост сохранён')
+  expect(localStorage.length).toBe(0)
+  expect(JSON.parse(server.mock.calls[5][1].body)).toMatchObject({ version: 3, attachment_id: 33 })
+})
+
+it('сохраняет идентификатор нового поста при восстановлении после 401', async () => {
+  server.mockResolvedValueOnce(Response.json([], account))
+    .mockResolvedValueOnce(Response.json({}, { status: 401 }))
+    .mockResolvedValueOnce(Response.json([], account))
+    .mockResolvedValueOnce(Response.json(example))
+  render(<App />)
+  await screen.findByText('Черновиков пока нет')
+  fireEvent.click(screen.getByText('Создать пост'))
+  fireEvent.click(await typeText('Введение'))
+  fireEvent.click(await screen.findByText('Сохранить копию на устройстве'))
+  cleanup()
+  render(<App />)
+  await screen.findByText('Черновиков пока нет')
+  fireEvent.click(screen.getByText('Создать пост'))
+  fireEvent.click(await screen.findByText('Восстановить правки'))
+  fireEvent.click(screen.getByText('Сохранить'))
+  await screen.findByText('Пост сохранён')
+  expect(server.mock.calls[3][1].body).toEqual(server.mock.calls[1][1].body)
+  expect(localStorage.length).toBe(0)
+})
+
+it('открывает предпросмотр сохранённого черновика без карточки Telegram', async () => {
+  history.replaceState(null, '', '/?post=8')
+  server.mockResolvedValueOnce(Response.json(example))
+    .mockResolvedValueOnce(Response.json({ dialog_url: example.dialog_url }))
+  render(<App />)
+  fireEvent.click(await screen.findByText('Предпросмотр в чате'))
+  await waitFor(() => expect(window.Telegram?.WebApp.openTelegramLink).toHaveBeenCalledWith(example.dialog_url))
+  expect(server.mock.calls[1][0]).toBe('/api/posts/8/preview?version=3')
 })
 
 it('не создаёт тему повторно без нажатия после ошибки Telegram', async () => {
@@ -116,14 +221,14 @@ it.each([
   expect(screen.getByText(connected ? /правки бот сохраняет/ : /Одной загрузки файла недостаточно/)).toBeTruthy()
 })
 
-it('даёт отменить публикацию по номеру выпуска даже при дневном лимите', async () => {
+it('даёт отменить публикацию по номеру выпуска', async () => {
   const scheduled = { ...example, scheduled_at: '2027-01-03T18:00', timezone: 'UTC', release_id: 12 }
-  server.mockResolvedValueOnce(Response.json({ detail: 'Лимит на сегодня исчерпан. Возвращайтесь завтра.' }, { status: 429 }))
+  server.mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json([scheduled])).mockResolvedValueOnce(Response.json({}))
     .mockResolvedValueOnce(Response.json([]))
   vi.stubGlobal('confirm', vi.fn(() => true))
   render(<App />)
-  await screen.findByText(/Лимит на сегодня исчерпан/)
+  await screen.findByText('Черновиков пока нет')
   fireEvent.click(screen.getByText('Запланированные'))
   await screen.findByText(/18:00/)
   fireEvent.click(screen.getByText('Отменить публикацию'))

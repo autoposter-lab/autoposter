@@ -53,7 +53,7 @@ def validate(document: dict) -> None:
             if kind == "text":
                 if not isinstance(node["text"], str) or not node["text"]:
                     raise ValueError(INVALID)
-            elif marks:
+            elif kind != "hardBreak" and marks:
                 raise ValueError(INVALID)
             if kind == "heading" and attrs["level"] not in (1, 2, 3):
                 raise ValueError(INVALID)

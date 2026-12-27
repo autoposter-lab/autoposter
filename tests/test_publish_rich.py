@@ -21,6 +21,13 @@ async def test_text_length_and_emoji():
     bot.send_rich_message.assert_not_awaited()
 
 
+async def test_tiptap_line_break_with_marks():
+    document = paragraph("Введение")
+    document["content"][0]["content"].append({"type": "hardBreak", "marks": [{"type": "bold"}]})
+    result = await render(None, draft(document))
+    assert result.blocks[0].text == ["Введение", "\n"]
+
+
 def listing(content):
     return {"type": "orderedList", "content": [{"type": "listItem", "content": content}]}
 

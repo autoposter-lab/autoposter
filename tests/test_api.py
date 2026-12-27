@@ -17,7 +17,6 @@ from src.cards import paragraph, save
 from src.config import settings
 from src.db import run
 from src.dialogs import dialog
-from src.usage import LIMIT
 
 TOKEN = "123:test"
 
@@ -59,7 +58,7 @@ async def test_login(web, db):
     for header, code in [
         ("", 401),
         (signed() + "1", 401),
-        (signed(age=3601), 401),
+        (signed(age=86_401), 401),
         (signed(age=-120), 401),
         (signed(4), 403),
         (signed(3), 403),
@@ -67,9 +66,11 @@ async def test_login(web, db):
         response = await client.get("/api/posts", headers={"Authorization": header})
         assert response.status_code == code
         assert "Первый пост" not in response.text
+    client.headers["Authorization"] = signed(age=86_000)
     result = await client.get(f"/api/posts/{post_id}")
     assert result.json()["document"] == paragraph("Первый пост")
     assert result.headers["cache-control"] == "no-store"
+    assert result.headers["x-editor-account"] == "1:0"
     assert (await client.get("/api/posts")).json()[0]["dialog_url"] == "https://t.me/test_bot/77"
 
     client.headers["Authorization"] = signed(2)
@@ -80,12 +81,14 @@ async def test_login(web, db):
     assert (await client.get("/api/posts")).status_code == 401
 
 
-async def test_limit(web, monkeypatch):
+async def test_manual_edit_works_at_limit(web, monkeypatch):
     client, _, post_id = web
     monkeypatch.setattr(settings, "limit", 0)
-    response = await client.get(f"/api/posts/{post_id}")
-    assert response.status_code == 429
-    assert response.json()["detail"] == LIMIT
+    url = f"/api/posts/{post_id}"
+    assert (await client.get(url)).status_code == 200
+    edit = {"version": 1, "document": paragraph("Авторская правка"), "attachment_id": None}
+    assert (await client.put(url, json=edit)).status_code == 200
+    assert (await client.get("/api/posts")).json()[0]["title"] == "Авторская правка"
 
 
 async def test_first_save_and_version(web):
@@ -157,14 +160,13 @@ async def test_filters_cancel_and_republish(web, db, monkeypatch):
     url = f"/api/posts/{post_id}"
     assert (await client.put(url, json=edit)).status_code == 409
     monkeypatch.setattr(settings, "limit", 0)
-    assert (await client.get("/api/posts")).status_code == 429
+    assert (await client.post(url + "/preview?version=1")).status_code == 409
     scheduled = (await client.get("/api/posts?status=scheduled")).json()
     assert scheduled[0]["release_id"] == release_id
     assert scheduled[0]["scheduled_at"]
     cancel = f"/api/releases/{release_id}/cancel"
     assert (await client.post(cancel, headers={"Authorization": signed(2)})).status_code == 422
     assert (await client.post(cancel)).status_code == 200
-    monkeypatch.setattr(settings, "limit", None)
     assert (await client.get("/api/posts")).json()[0]["id"] == post_id
 
     async with db.begin() as c:
@@ -176,6 +178,9 @@ async def test_filters_cancel_and_republish(web, db, monkeypatch):
     assert bot.send_rich_message.await_args.kwargs["chat_id"] == 1
     assert (await client.put(url, json=edit)).status_code == 200
     assert (await client.post(url + "/preview")).status_code == 409
+    assert (await client.post(url + "/preview?version=1")).status_code == 409
+    assert (await client.post(url + "/preview?version=2")).status_code == 200
+    assert bot.send_rich_message.await_count == 2
     assert (await client.get("/api/posts")).json()[0]["title"] == "Исправление"
 
 

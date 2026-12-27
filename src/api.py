@@ -16,7 +16,6 @@ from . import archive, cards, files, publishing, rich
 from .config import settings
 from .db import engine, one, rows
 from .onboarding import DESCRIPTION
-from .usage import LIMIT, limited
 
 router = APIRouter(prefix="/api")
 
@@ -58,6 +57,8 @@ async def session(request: Request, response: Response):
             raise denied
         if not user["started"]:
             raise HTTPException(403, DESCRIPTION + "\nВведите /start.")
+        # После сброса или повторной выдачи доступа старые локальные копии не предлагаем.
+        response.headers["X-Editor-Account"] = f"{user['id']}:{user['valid_after']}"
         try:
             yield Session(c, user, request.app.state.bot)
         except ValueError as exc:
@@ -68,16 +69,6 @@ async def session(request: Request, response: Response):
 
 # Завершаем транзакцию до успешного ответа клиенту.
 Authorized = Annotated[Session, Depends(session, scope="function")]
-
-
-async def working(s: Authorized):
-    if await limited(s.c, s.owner):
-        raise HTTPException(429, LIMIT)
-    return s
-
-
-Author = Annotated[Session, Depends(working)]
-
 
 POSTS = """SELECT d.*, r.due, r.id AS release_id, r.state AS release_state,
     CASE WHEN r.due IS NOT NULL THEN 'scheduled'
@@ -124,8 +115,6 @@ async def details(s: Session, d):
 
 @router.get("/posts")
 async def posts(s: Authorized, status: Literal["draft", "scheduled", "published"] = "draft"):
-    if status != "scheduled":
-        await working(s)
     dialogs = await rows(
         s.c,
         f"SELECT * FROM ({POSTS}) AS posts WHERE document IS NOT NULL AND status=:status ORDER BY due, id DESC",
@@ -136,7 +125,7 @@ async def posts(s: Authorized, status: Literal["draft", "scheduled", "published"
 
 
 @router.get("/posts/{post_id}")
-async def post(s: Author, post_id: int):
+async def post(s: Authorized, post_id: int):
     return await details(s, await dialog(s, post_id))
 
 
@@ -154,7 +143,7 @@ class EditPost(BaseModel):
 
 
 @router.post("/posts")
-async def create(s: Author, data: NewPost):
+async def create(s: Authorized, data: NewPost):
     # Первый запрос мог завершиться на сервере до потери ответа в редакторе.
     d = await one(
         s.c,
@@ -195,7 +184,7 @@ async def create(s: Author, data: NewPost):
 
 
 @router.put("/posts/{post_id}")
-async def edit(s: Author, post_id: int, data: EditPost):
+async def edit(s: Authorized, post_id: int, data: EditPost):
     d = await dialog(s, post_id, lock=True)
     rich.validate(data.document)
     await files.validate_files(s.c, post_id, data.document, data.attachment_id)
@@ -210,7 +199,7 @@ async def edit(s: Author, post_id: int, data: EditPost):
 
 
 @router.get("/channel")
-async def channel(s: Author):
+async def channel(s: Authorized):
     connected = s.user["connected"] is not None
     if connected:
         try:
@@ -232,9 +221,13 @@ async def cancel(s: Authorized, release_id: int):
 
 
 @router.post("/posts/{post_id}/preview")
-async def preview(s: Author, post_id: int):
+async def preview(s: Authorized, post_id: int, version: int | None = None):
     d = await dialog(s, post_id, lock=True)
-    if d["status"] != "published":
+    if version is None:
+        current = d["status"] == "published"
+    else:
+        current = d["version"] == version and not d["release_id"]
+    if not current:
         raise HTTPException(409, "Пост изменился. Откройте его заново.")
     await publishing.preview(s.c, s.bot, d)
     return {"dialog_url": cards.dialog_url(d)}
@@ -245,12 +238,12 @@ class Choice(BaseModel):
 
 
 @router.get("/calendar/{token}")
-async def calendar(s: Author, token: str):
+async def calendar(s: Authorized, token: str):
     return await publishing.calendar(s.c, s.owner, token)
 
 
 @router.post("/calendar/{token}")
-async def choose_time(s: Author, token: str, choice: Choice):
+async def choose_time(s: Authorized, token: str, choice: Choice):
     return await publishing.choose_time(s.c, s.bot, s.owner, token, choice.time)
 
 
@@ -264,12 +257,12 @@ async def export_file(request: Request) -> bytes:
 
 
 @router.post("/archive/inspect")
-async def inspect_archive(s: Author, request: Request):
+async def inspect_archive(s: Authorized, request: Request):
     return {"name": archive.inspect(await export_file(request), s.user)}
 
 
 @router.post("/archive")
-async def import_archive(s: Author, request: Request):
+async def import_archive(s: Authorized, request: Request):
     await archive.start_import(s.c, s.user, await export_file(request))
     return {}
 
@@ -281,7 +274,7 @@ async def clear_archive(s: Authorized):
 
 
 @router.get("/files/{file_id}")
-async def material(s: Author, file_id: int):
+async def material(s: Authorized, file_id: int):
     data, mime = await files.download(s.c, s.owner, file_id)
     return Response(
         data,
