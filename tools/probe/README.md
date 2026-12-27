@@ -19,6 +19,18 @@ uv run --locked python -m tools.probe.topics --live demo_bot --author 42 --page 
 
 Документация Telegram проверена 27.12.2026. См. [создание тем и ссылки](https://core.telegram.org/bots/api#createforumtopic), [кнопки выбора](https://core.telegram.org/bots/api#keyboardbutton) и [Mini Apps](https://core.telegram.org/bots/webapps#initializing-mini-apps).
 
+## 0.2. Предпросмотр и публикация с подтверждением
+
+Добавьте бота в закрытый тестовый канал с правом публикации. Подставьте номера из шага 0.1. Скрипт создаёт графики и PDF с вымышленными числами в памяти.
+
+```sh
+uv run --locked python -m tools.probe.rich --live demo_bot --author 42 --thread 5 --channel -1000000000015
+```
+
+Сначала нажмите «Отмена» и проверьте, что в канале ничего не появилось. При повторном запуске проверьте название и номер канала и изменение первой строки на «Тест A. Рост с 40 до 160». Только после этого нажмите «Опубликовать». Сверьте номер сообщения в терминале с каналом. Ожидается один пост без кнопок с теми же абзацами, синим растущим и оранжевым убывающим графиками и файлом `test.pdf` в конце. Если соединение прервалось, сначала проверьте канал вручную. Скрипт не повторяет отправку.
+
+Форматы [sendRichMessage](https://core.telegram.org/bots/api#sendrichmessage) и [editMessageText](https://core.telegram.org/bots/api#editmessagetext) проверены по документации 27.12.2026.
+
 ## Ручные прогоны
 
 После проверки укажите здесь дату, платформу, версию клиента Telegram и результат каждого действия. Версию клиента смотрите в его настройках.
@@ -26,3 +38,4 @@ uv run --locked python -m tools.probe.topics --live demo_bot --author 42 --page 
 | Шаг | Клиент и дата | Результат |
 | --- | --- | --- |
 | 0.1 | Нет данных | Ожидает проверки в Telegram |
+| 0.2 | Нет данных | Ожидает проверки в Telegram |
