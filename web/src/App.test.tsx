@@ -15,6 +15,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it('без Telegram не загружает посты', () => {
@@ -51,7 +52,7 @@ async function typeText(text: string) {
 }
 
 const example = {
-  id: 8, dialog_url: 'https://t.me/demo_bot/9', version: 3, title: 'Индексы', status: 'draft', attachment_id: null,
+  id: 8, files: [], dialog_url: 'https://t.me/demo_bot/9', version: 3, title: 'Индексы', status: 'draft', attachment_id: null,
   document: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Введение' }] }] },
 }
 
@@ -202,4 +203,45 @@ it('показывает итог импорта и удаляет архив п
   fireEvent.click(screen.getByText('Удалить архив'))
   await screen.findByText('Постов в архиве · 0')
   expect(server.mock.calls[5][1].method).toBe('DELETE')
+})
+
+it('вставляет график по ID, перемещает его и убирает из поста', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const files = [{ id: 17, name: 'График', image: true }]
+  server.mockResolvedValueOnce(Response.json({ ...example, files }))
+    .mockImplementation(() => Promise.resolve(new Response('test')))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  render(<App />)
+  fireEvent.click(await screen.findByText('Вставить изображение'))
+  fireEvent.click(await screen.findByText('График'))
+  const image = await screen.findByAltText('Иллюстрация')
+  const editor = screen.getByRole('textbox')
+  expect(editor.firstElementChild?.textContent).toBe('Введение')
+  fireEvent.click(image)
+  fireEvent.click(await screen.findByText('Выше'))
+  await waitFor(() => expect(editor.lastElementChild?.textContent).toBe('Введение'))
+  if (!screen.queryByText('Ниже')) fireEvent.click(await screen.findByAltText('Иллюстрация'))
+  fireEvent.click(await screen.findByText('Ниже'))
+  await waitFor(() => expect(editor.firstElementChild?.textContent).toBe('Введение'))
+  if (!screen.queryByText('Убрать')) fireEvent.click(await screen.findByAltText('Иллюстрация'))
+  fireEvent.click(await screen.findByText('Убрать'))
+  await waitFor(() => expect(editor.childElementCount).toBe(1))
+  expect(server.mock.calls[1][0]).toBe('/api/files/17')
+})
+
+it('восстанавливает из JSON два графика между абзацами, без адресов файлов в тексте', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const paragraph = example.document.content[0]
+  const image = (attachmentId: number) => ({ type: 'attachmentImage', attrs: { attachmentId } })
+  const document = { type: 'doc', content: [paragraph, image(2), paragraph, image(9)] }
+  server.mockResolvedValueOnce(Response.json({ ...example, document }))
+    .mockImplementation(() => Promise.resolve(new Response('test')))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  render(<App />)
+  await waitFor(() => expect(screen.getAllByAltText('Иллюстрация')).toHaveLength(2))
+  expect(server.mock.calls.slice(1).map(call => call[0]).sort()).toEqual(['/api/files/2', '/api/files/9'])
+  expect([...screen.getByRole('textbox').children].map(el => Boolean(el.querySelector('img'))))
+    .toEqual([false, true, false, true])
 })

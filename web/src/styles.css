@@ -81,3 +81,7 @@ summary { color: var(--accent); cursor: pointer; margin-block: 12px }
 ol { padding-left: 22px }
 input[type=file] { max-width: 100%; color: var(--muted) }
 input::file-selector-button { border: 0; border-radius: 10px; padding: 12px; color: var(--tg-theme-button-text-color, white); background: var(--accent) }
+.picture { display: flex; width: 100%; margin-top: 8px }
+.picture img { max-width: 100%; border-radius: 12px }
+.thumbnail { display: flex; gap: 12px; text-align: left; margin-block: 8px }
+.thumbnail img { width: 56px; height: 56px; object-fit: cover; border-radius: 10px }

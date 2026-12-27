@@ -24,7 +24,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+async function request(path: string, method = 'GET', body?: unknown) {
   const data = window.Telegram?.WebApp.initData
   if (!data) throw new ApiError(401, loginHint)
   try {
@@ -41,12 +41,23 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
       const reason = typeof error?.detail === 'string' ? error.detail : 'Ошибка сервера.'
       throw new ApiError(response.status, response.status === 401 ? loginHint : reason)
     }
-    return await response.json()
+    return response
   } catch (error) {
     if (error instanceof ApiError) throw error
     throw new ApiError(0, 'Нет ответа от сервера. Проверьте подключение и повторите попытку.')
   }
 }
+
+export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await request(path, method, body)
+  return response.json().catch(() => { throw new ApiError(0, 'Нет ответа от сервера.') })
+}
+
+export async function image(id: number) {
+  return (await request('/files/' + id)).blob()
+}
+
+export type Material = { id: number, name: string, image: boolean }
 
 export type Post = {
   id: number
@@ -59,6 +70,7 @@ export type Post = {
   version: number
   status: "draft" | "scheduled" | "published"
   attachment_id: number | null
+  files: Material[]
 }
 
 export function goToChat(url: string) {

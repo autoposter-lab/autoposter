@@ -5,6 +5,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { Button } from '@telegram-apps/telegram-ui'
 import { ArrowLeft } from 'lucide-react'
 import { api, goToChat, ApiError, type Post } from './api'
+import { AttachmentImage, ImagePicker } from './Images'
 import { Toolbar } from './Toolbar'
 
 type Props = { initial?: Post, back: () => void }
@@ -19,6 +20,7 @@ export default function Editor({ initial, back }: Props) {
     content: initial?.document,
     editable: !locked,
     extensions: [
+      AttachmentImage,
       StarterKit.configure({
         blockquote: false, horizontalRule: false, trailingNode: false,
         heading: { levels: [1, 2, 3] },
@@ -87,6 +89,7 @@ export default function Editor({ initial, back }: Props) {
       {!locked && !save.isPending && <Toolbar editor={editor} />}
       <EditorContent editor={editor} />
     </section>
+    {post && !locked && !save.isPending && <ImagePicker editor={editor} files={post.files} />}
     {!post && <p>Сначала сохраните черновик. Потом отправьте файлы в чат этого поста, и они появятся здесь</p>}
   </>
 }
