@@ -188,3 +188,71 @@ async def test_invalid_reference_requests_a_correction(api, bad_index):
     result = await run("Сократи вывод", document={"type": "doc", "content": [paragraph("Пример")]})
     assert result == Message(text="Уточните абзац")
     assert len(requests) == 2
+
+
+def citation(url):
+    return response(
+        {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "Выдержка",
+                    "annotations": [{"type": "url_citation", "url": url}],
+                }
+            ],
+        }
+    )
+
+
+async def test_public_search_precedes_private_materials(api):
+    run, replies, requests, calls = api
+    replies.extend(
+        [citation("https://example.org/doc"), response(tool("message", text="Результат"))]
+    )
+
+    async def materials():
+        assert len(requests) == 1
+        return ["secret.pdf, стр. 1. Закрытая информация"], []
+
+    await run(
+        "Найди документацию PostgreSQL по B-tree и сравни с моим отчётом",
+        materials=materials,
+        history=[("вопрос", "ответ")],
+    )
+    assert requests[0] == {
+        "input": "документацию PostgreSQL по B-tree",
+        "model": "gpt-4.1-mini",
+        "tools": [{"type": "web_search"}],
+        "tool_choice": "required",
+        "store": False,
+    }
+    assert [call[1] for call in calls] == ["web", "text"]
+    assert "secret.pdf" in str(requests[1])
+    assert all(t["type"] == "function" for t in requests[1]["tools"])
+
+
+async def test_ambiguous_search_never_reads_files_or_calls_api(api):
+    run, _, requests, _ = api
+    materials = AsyncMock()
+    with pytest.raises(ValueError, match="публично"):
+        await run("Найди в интернете всё об этом проекте", materials=materials)
+    materials.assert_not_awaited()
+    assert not requests
+
+
+async def test_no_web_when_prohibited(api):
+    run, replies, _, calls = api
+    replies.append(response(tool("message", text="Нужны замеры.")))
+    await run("Найди документацию, но не ищи в интернете")
+    assert [call[1] for call in calls] == ["text"]
+
+
+@pytest.mark.parametrize("reply", [httpx2.Response(503), response()])
+async def test_no_sources_no_invented_answer(api, reply):
+    run, replies, requests, _ = api
+    replies.append(reply)
+    with pytest.raises(ValueError, match="Пришлите ссылку"):
+        await run("Найди в интернете B-tree")
+    assert len(requests) == 1

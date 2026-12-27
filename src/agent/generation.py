@@ -21,6 +21,8 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
+from .search import public_topic, search
+
 type Paid = Callable[[str, str], AbstractAsyncContextManager[dict]]
 type Materials = Callable[[], Awaitable[tuple[list[str], list[tuple[str, str, bytes]]]]]
 type Archive = Callable[..., Awaitable[dict]]
@@ -124,6 +126,10 @@ async def generate(
                 api_key=api_key, max_retries=0, base_url="https://api.openai.com/v1"
             ) as client,
         ):
+            topic = public_topic(prompt)
+            sources = await search(client, model, topic, paid) if topic else []
+            texts, _images = await materials()
+
             provider = OpenAIProvider(openai_client=client)
             backend = OpenAIResponsesModel(
                 model, provider=provider, settings=OpenAIResponsesModelSettings(openai_store=False)
@@ -148,6 +154,8 @@ async def generate(
             request = json.dumps(
                 {
                     "history": history,
+                    "documents": texts,
+                    "links": urls + sources,
                     "current_blocks": dict(enumerate(original, 1)),
                     "task": prompt,
                 },
@@ -155,7 +163,9 @@ async def generate(
             )
             result = await agent.run(
                 request,
-                usage_limits=UsageLimits(request_limit=max_calls, tool_calls_limit=max_calls),
+                usage_limits=UsageLimits(
+                    request_limit=max_calls - int(bool(topic)), tool_calls_limit=max_calls
+                ),
             )
     except TimeoutError:
         raise ValueError("Время задания истекло. Повторите просьбу.") from None
