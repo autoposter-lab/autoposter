@@ -59,3 +59,58 @@ async def card(c, bot, d):
         await run(c, "UPDATE dialogs SET card=:card WHERE id=:id", card=sent.message_id, id=d["id"])
     except (TelegramAPIError, TimeoutError):
         pass
+
+
+async def save(c, d, version, document, attachment_id=None, manual=False):
+    if document is not None and not plain(document).strip():
+        raise ValueError("Введите текст поста.")
+    current = await one(
+        c,
+        """UPDATE dialogs SET document=CAST(:doc AS jsonb),version=version+1,
+        attachment_id=:file,manual=:manual,waiting=NULL,preview=NULL,chosen=NULL,
+        return_version=NULL,channel_request=NULL
+        WHERE id=:id AND owner=:owner AND version=:v AND NOT EXISTS
+        (SELECT FROM releases WHERE dialog=:id AND state IN ('pending','sending'))
+        RETURNING *""",
+        doc=json.dumps(document) if document else None,
+        file=attachment_id,
+        manual=manual,
+        id=d["id"],
+        owner=d["owner"],
+        v=version,
+    )
+    if not current:
+        if await one(
+            c,
+            "SELECT id FROM releases WHERE dialog=:id AND state IN ('pending','sending')",
+            id=d["id"],
+        ):
+            raise ValueError("Сначала отмените публикацию или дождитесь результата отправки.")
+        raise ValueError("Вы уже изменили пост. Повторите просьбу, и я учту ваши правки")
+    return current
+
+
+async def edit_action(c, bot, d, action):
+    key = f"{d['id']}:{d['version']}"
+    if action == f"delete:{key}" and d["document"]:
+        buttons = [
+            [
+                Button(text="Удалить", callback_data=f"erase:{key}"),
+                Button(text="Отмена", callback_data="keep"),
+            ]
+        ]
+        await bot.send_message(
+            d["owner"],
+            "Удалить черновик? Переписка и файлы останутся в чате.",
+            message_thread_id=d["thread"] or None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        )
+    elif action == f"erase:{key}" and d["document"]:
+        await card(c, bot, await save(c, d, d["version"], None))
+    elif action == f"ai:{key}" and d["manual"]:
+        await run(c, "UPDATE dialogs SET manual=false WHERE id=:id", id=d["id"])
+        await bot.send_message(
+            d["owner"], "Что изменить в посте?", message_thread_id=d["thread"] or None
+        )
+    else:
+        raise ValueError("Откройте актуальную карточку поста.")
