@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import compare_digest
 
@@ -10,8 +11,21 @@ from .api import router
 from .chat import receive
 from .config import settings
 from .db import engine, run
+from .onboarding import DESCRIPTION, ensure_bot_settings
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    bot = app.state.bot
+    if bot is None:
+        yield
+        return
+    async with bot.context():
+        await ensure_bot_settings(bot)
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
 bot = Bot(settings.token) if settings.token else None
 app.state.bot = bot
 app.include_router(router)
@@ -43,8 +57,6 @@ async def telegram(request: Request):
 
 @app.get("/privacy")
 async def privacy():
-    from .onboarding import DESCRIPTION
-
     return {"processing": DESCRIPTION, "retention": settings.retention, "contact": settings.contact}
 
 
