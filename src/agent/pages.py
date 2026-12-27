@@ -56,7 +56,7 @@ async def download(client: httpx.AsyncClient, url: httpx.URL) -> bytes | str:
                     raise ValueError
                 data.extend(chunk)
             if mime == "text/plain":
-                return data.decode()
+                return data.decode(response.encoding or "utf-8")
             if re.search(rb"""type\s*=\s*['"]?password""", data, re.IGNORECASE):
                 raise ValueError
             return bytes(data)
@@ -81,6 +81,6 @@ async def read_page(url: str, allowed: list[str]) -> str:
             )
             if not text or not text.strip():
                 raise ValueError
-            return text[:30_000]
-    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+            return text
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, LookupError):
         raise ValueError(f"Не удалось прочитать {url}. Пришлите текст страницы.") from None

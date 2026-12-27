@@ -16,7 +16,6 @@ class Settings(BaseSettings):
     retention: str = ""
     api_key: str = ""
     model: str = "gpt-4.1-mini"
-    image_model: str = "gpt-4.1-mini"
     timeout: PositiveInt = 300
     compact_tokens: PositiveInt = 200_000
     limit: float | None = None

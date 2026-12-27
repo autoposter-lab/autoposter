@@ -3,6 +3,7 @@
 import json
 from dataclasses import dataclass, field
 
+from pydantic import TypeAdapter
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import CompactionRequest, CompactionResult, NativeCompaction
 from pydantic_ai.messages import (
@@ -22,13 +23,19 @@ def blocks(document: dict | None) -> dict:
 class History:
     messages: list[ModelMessage] = field(default_factory=list)
     document_changed: bool = True
+    # Только ответы поискового API. Ссылки из произвольного текста не дают права на загрузку.
+    sources: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, data: bytes, changed: bool) -> "History":
-        return cls(ModelMessagesTypeAdapter.validate_json(data), changed)
+        if data.startswith(b"["):
+            return cls(ModelMessagesTypeAdapter.validate_json(data), changed)
+        history = _history.validate_json(data)
+        history.document_changed = changed
+        return history
 
     def dump(self) -> bytes:
-        return ModelMessagesTypeAdapter.dump_json(self.messages)
+        return _history.dump_json(self, exclude={"document_changed"})
 
     def append(self, prompt: str, answer: str) -> None:
         # В следующем задании нужны результат правки и ответ автору. Промежуточные
@@ -39,6 +46,9 @@ class History:
                 ModelResponse(parts=[TextPart(answer)]),
             ]
         )
+
+
+_history = TypeAdapter(History)
 
 
 @dataclass(kw_only=True)

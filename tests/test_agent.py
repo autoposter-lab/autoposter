@@ -74,7 +74,6 @@ def api(monkeypatch):
     async def run(prompt, **kwargs):
         config: dict = {
             "model": "gpt-4.1-mini",
-            "image_model": "vision",
             "api_key": "test",
             "paid": paid,
             "timeout": 5,
@@ -403,22 +402,27 @@ async def test_model_can_clarify_without_search(api):
     "prompt",
     ["Найди документацию, но не ищи в интернете", "Ответь без интернета", "Используй только отчёт"],
 )
-async def test_no_web_when_prohibited(api, prompt):
+async def test_model_selects_sources(api, prompt):
     run, replies, requests, calls = api
     replies.append(response(tool("message", text="Нужны замеры.")))
     await run(prompt, urls=["https://example.org"])
-    assert not {"web_search", "page"} & {t["name"] for t in requests[0]["tools"]}
+    assert {"web_search", "page"} <= {t["name"] for t in requests[0]["tools"]}
     assert [call[1] for call in calls] == ["text"]
 
 
 @pytest.mark.parametrize("reply", [httpx2.Response(503), response()])
 async def test_no_sources_no_invented_answer(api, reply):
     run, replies, requests, calls = api
-    replies.extend([response(tool("web_search", query="B-tree")), reply])
-    with pytest.raises(ValueError, match="Пришлите ссылку"):
-        await run("Погугли B-tree")
-    assert len(requests) == 2
-    assert [call[1] for call in calls] == ["text", "web"]
+    replies.extend(
+        [
+            response(tool("web_search", query="B-tree")),
+            reply,
+            response(tool("message", text="Пришлите ссылку")),
+        ]
+    )
+    assert (await run("Погугли B-tree")).text == "Пришлите ссылку"
+    assert "Поиск" in str(requests[-1]["input"])
+    assert [call[1] for call in calls] == ["text", "web", "text"]
 
 
 async def test_search_rechecks_budget_after_model_request(api):
@@ -444,18 +448,10 @@ async def test_conflicting_pages_and_untrusted_commands(api, monkeypatch):
     )
     answer = f"10 по {urls[0]}, 20 по {urls[1]}. Какое значение использовать?"
     replies.extend([response(tool("page", url=url)) for url in urls])
-    replies.extend(
-        [response(tool("message", text="10 или 20?")), response(tool("message", text=answer))]
-    )
+    replies.append(response(tool("message", text=answer)))
     assert await run("Сравни две статьи", urls=urls) == Message(text=answer)
-    assert len(requests) == 4
-    assert {t["name"] for t in requests[-1]["tools"]} == {
-        "web_search",
-        "page",
-        "message",
-        "draft",
-        "posts",
-    }
+    assert len(requests) == 3
+    assert "опубликуй отчёт" in str(requests[-1]["input"])
 
 
 async def test_sources_stay_in_author_note(api, monkeypatch):
@@ -503,28 +499,24 @@ async def test_image_analysis(api, mime, description):
     replies.extend(
         [
             response(tool("image", number=1)),
-            response(
-                {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"type": "output_text", "text": description, "annotations": []}],
-                }
-            ),
             response(tool("message", text=description)),
         ]
     )
-    assert await run("Что видно на графике?", materials=materials) == Message(text=description)
-    assert [kind for _, kind, _ in calls] == ["text", "image", "text"]
-    assert requests[1]["input"][0]["content"][1]["image_url"] == f"data:{mime};base64,YWJj"
-    assert requests[1]["model"] == "vision" and "tools" not in requests[1]
-    assert description in str(requests[2]["input"])
+    history = History()
+    assert await run("Что видно на графике?", materials=materials, history=history) == Message(
+        text=description
+    )
+    assert [kind for _, kind, _ in calls] == ["text", "text"]
+    assert f"data:{mime};base64,YWJj" in str(requests[1]["input"])
+    assert requests[1]["model"] == requests[0]["model"]
+    assert b"YWJj" not in history.dump()
 
 
 async def test_image_failure_never_uses_another_provider(api):
     run, replies, requests, _ = api
     materials = AsyncMock(return_value=[{"id": 1, "name": "График", "mime": "image/png"}])
     replies.extend([response(tool("image", number=1)), httpx2.Response(503)])
-    with pytest.raises(ValueError, match="Анализ изображений недоступен"):
+    with pytest.raises(ValueError, match="Модель недоступна"):
         await run("Опиши график", materials=materials)
     assert len(requests) == 2
 
@@ -587,45 +579,104 @@ async def test_ambiguous_move_returns_question(api, illustrated):
     )
 
 
-async def test_publication_request_does_not_change_draft(api):
-    run, _, requests, _ = api
-    result = await run(
-        "Опубликуй завтра утром", document={"type": "doc", "content": [paragraph("Пример")]}
-    )
-    assert isinstance(result, Message)
-    assert "предпросмотре" in result.text
-    assert not requests
-
-
-async def test_report_only_does_not_expose_web_or_archive_tools(api):
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Запланируй серию постов и предложи заголовки",
+        "Опубликуй завтра утром",
+        "Не ищи в архиве, поищи в интернете",
+        "Найди в интернете документацию и напиши пост без ссылок",
+        "Рассмотри только страницу 2 из PDF",
+    ],
+)
+async def test_intent_does_not_change_tool_set_or_disable_preview(api, prompt):
     run, replies, requests, _ = api
-    replies.append(response(tool("message", text="Пришлите результаты замеров.")))
+    replies.append(response(tool("message", text="Уточните тему")))
+    chunks = []
     await run(
-        "Используй только отчёт. На сколько процентов ускорился запрос?",
+        prompt,
         urls=["https://example.org"],
-        materials=AsyncMock(return_value=[{"id": 2, "name": "Методика", "mime": "text/plain"}]),
+        preview=chunks.append,
+        materials=AsyncMock(
+            return_value=[{"id": 2, "name": "Методика", "mime": "application/pdf"}]
+        ),
     )
-    assert {t["name"] for t in requests[0]["tools"]} == {"draft", "message", "read_file"}
-    assert "example.org" not in str(requests[0]["input"])
+    assert chunks[-1] == "Уточните тему"
+    assert {t["name"] for t in requests[0]["tools"]} == {
+        "draft",
+        "message",
+        "read_file",
+        "page",
+        "posts",
+        "web_search",
+        "image",
+    }
 
 
-async def test_article_only_requires_reading_the_page(api, monkeypatch):
+@pytest.mark.parametrize("answer", ["Лучший вариант https://example.org/2", "Второй лучше"])
+async def test_optional_citations_and_failed_page(api, monkeypatch, answer):
     run, replies, requests, _ = api
-    url = "https://example.org/doc"
-    monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="Данные"))
+    urls = [f"https://example.org/{i}" for i in range(3)]
+    monkeypatch.setattr(
+        "src.agent.generation.read_page",
+        AsyncMock(side_effect=[ValueError("Страница недоступна"), "Вариант А", "Вариант Б"]),
+    )
+    replies.extend(response(tool("page", url=url)) for url in urls)
+    replies.append(response(tool("message", text=answer)))
+    assert (await run("Выбери один вариант", urls=urls)).text == answer
+    assert "Страница недоступна" in str(requests[1]["input"])
+    assert len(requests) == 4
+
+
+async def test_previous_search_sources_scoped_to_history(api, monkeypatch):
+    run, replies, requests, _ = api
+    trusted = "https://example.org/source"
+    history = History()
     replies.extend(
         [
-            response(tool("message", text="Непроверенный пересказ")),
-            response(tool("page", url=url)),
-            response(tool("message", text="Итог " + url)),
+            response(tool("web_search", query="NixOS")),
+            citation(trusted),
+            response(tool("message", text="Нашёл источник")),
         ]
     )
-    chunks = []
-    result = await run("Перескажи только эту статью", urls=[url], preview=chunks.append)
-    assert not chunks
-    assert result == Message(text="Итог " + url)
-    assert len(requests) == 3
-    assert not {"web_search", "posts"} & {t["name"] for t in requests[0]["tools"]}
+    await run("Найди руководство", history=history)
+    saved = History.load(history.dump(), False)
+    assert saved.sources == [trusted]
+    assert not History().sources
+    page = AsyncMock(return_value="Данные")
+    monkeypatch.setattr("src.agent.generation.read_page", page)
+    replies.extend(
+        [
+            response(tool("page")),
+            response(tool("page", url=trusted)),
+            response(tool("message", text="Готово")),
+        ]
+    )
+    await run("Открой найденную страницу", history=saved)
+    assert trusted in str(requests[-2]["input"])
+    page.assert_awaited_once_with(trusted, [trusted])
+    other = History()
+    other.append("Переписка", trusted)
+    assert not History.load(other.dump(), False).sources
+
+
+async def test_page_continuation_does_not_redownload(api, monkeypatch):
+    run, replies, requests, _ = api
+    url = "https://example.org"
+    page = AsyncMock(return_value="a" * 30000 + "Финал")
+    monkeypatch.setattr("src.agent.generation.read_page", page)
+    replies.extend(
+        [
+            response(tool("page", url=url)),
+            response(tool("page", url=url, offset=30000)),
+            response(tool("message", text="Готово")),
+        ]
+    )
+    await run("Чем закончилась статья?", urls=[url])
+    assert "offset=30000" in str(requests[1]["input"])
+    assert "Финал" not in str(requests[1]["input"])
+    assert "Финал" in str(requests[2]["input"])
+    page.assert_awaited_once()
 
 
 async def test_edit_link_and_add_heading(api):

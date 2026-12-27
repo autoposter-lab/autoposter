@@ -1,26 +1,13 @@
-"""Веб-поиск по запросу агента и явные ограничения автора на источники."""
+"""Веб-поиск по запросу агента и извлечение URL."""
 
 import re
 from collections.abc import Callable
 
-from openai import AsyncOpenAI, OpenAIError
+from openai import AsyncOpenAI
 
 from .metering import record_openai_usage
 
 LINK = re.compile(r'https?://[^\s<>"«»]+', re.IGNORECASE)
-ONLY_FILES = re.compile(
-    r"(?:^|[.!?,]\s*|\b(?:используй(?:те)?|учитывай|опирайся)\s+)только (?:эт\w+ |из |на |по )?"
-    r"(?:отч[её]т\w*|файл\w*|документ(?!ац)\w*)",
-    re.IGNORECASE,
-)
-NO_WEB = re.compile(
-    r"\b(?:не (?:ищи|открывай|заходи|надо искать)|не используй(?:те)? (?:поиск|интернет|ссылк\w*)|"
-    r"без (?:интернета|поиска|ссылок)|только (?:из |по )?архив\w*)",
-    re.IGNORECASE,
-)
-ONLY_ARTICLE = re.compile(
-    r"\bтолько (?:эт\w+ |по )?(?:стать\w*|страниц\w*|ссылк\w*)", re.IGNORECASE
-)
 
 
 def links(text: str) -> list[str]:
@@ -29,20 +16,15 @@ def links(text: str) -> list[str]:
 
 async def search(client: AsyncOpenAI, model: str, query: str, paid: Callable) -> list[str]:
     async with paid(model, "web") as usage:
-        try:
-            result = await client.responses.create(
-                model=model,
-                store=False,
-                input=query,
-                include=["web_search_call.action.sources"],
-                max_tool_calls=1,
-                tools=[{"type": "web_search"}],
-                tool_choice="required",
-            )
-        except OpenAIError:
-            raise ValueError(
-                "Поиск недоступен. Пришлите ссылку или продолжите без поиска."
-            ) from None
+        result = await client.responses.create(
+            model=model,
+            store=False,
+            input=query,
+            include=["web_search_call.action.sources"],
+            max_tool_calls=1,
+            tools=[{"type": "web_search"}],
+            tool_choice="required",
+        )
         record_openai_usage(usage, result)
 
     sources = [
@@ -58,6 +40,4 @@ async def search(client: AsyncOpenAI, model: str, query: str, paid: Callable) ->
     for item in result.output:
         if item.type == "web_search_call" and item.action.type == "search":
             sources.extend(source.url for source in item.action.sources or [])
-    if not sources:
-        raise ValueError("Поиск не нашёл источников. Пришлите ссылку или продолжите без поиска.")
     return list(dict.fromkeys(sources))

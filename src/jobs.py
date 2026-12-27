@@ -35,15 +35,15 @@ async def process(bot, item_id):
             )
         saved = await one(
             c,
-            "SELECT messages,version FROM dialog_contexts WHERE dialog=:d AND model=:model",
+            "SELECT messages,version,model FROM dialog_contexts WHERE dialog=:d",
             d=job["dialog"],
-            model=settings.model,
         )
+        history = History()
         if saved:
             history = History.load(saved["messages"], saved["version"] != job["current_version"])
-        else:
+        if not saved or saved["model"] != settings.model:
             # При обновлении и смене модели возобновляем тему из обычной переписки.
-            history = History()
+            history = History(sources=history.sources)
             for row in await rows(
                 c,
                 """SELECT prompt,answer FROM jobs WHERE dialog=:d
@@ -84,7 +84,6 @@ async def process(bot, item_id):
                 archive=partial(lookup, owner, paid),
                 paid=paid,
                 model=settings.model,
-                image_model=settings.image_model,
                 api_key=settings.api_key,
                 timeout=settings.timeout,
                 preview=preview,

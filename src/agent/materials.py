@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from pydantic_ai import ModelRetry
 
 from ..files import decode_text
+from .search import links
 
 CHUNK_SIZE = 8_000
 
@@ -41,7 +42,7 @@ def extract(file: dict, data: bytes, page: int, offset: int, length: int) -> str
 
 
 def document_tool(
-    documents: list[dict], load_material: Callable[[int], Awaitable[bytes]], texts: list[str]
+    documents: list[dict], load_material: Callable[[int], Awaitable[bytes]], material_links: set[str]
 ):
     files = {f["id"]: f for f in documents}
 
@@ -71,7 +72,7 @@ def document_tool(
             return (
                 f"{file['name']}: не удалось прочитать. Попросите файл TXT, MD или PDF с текстом."
             )
-        texts.append(content)
+        material_links.update(links(content))
         return content
 
     return read_file

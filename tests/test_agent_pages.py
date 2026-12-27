@@ -90,3 +90,16 @@ async def test_inaccessible_page(website, failure):
     with pytest.raises(ValueError, match="Пришлите текст"):
         await read_page(URL, [URL])
     assert len(requests) == 1
+
+
+async def test_plain_charset_and_full_text(website):
+    replies, _ = website
+    body = "Я" * 30001 + "Конец"
+    replies.append(
+        httpx.Response(
+            200,
+            headers={"content-type": "text/plain; charset=windows-1251"},
+            content=body.encode("cp1251"),
+        )
+    )
+    assert await read_page(URL, [URL]) == body
