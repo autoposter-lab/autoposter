@@ -16,7 +16,12 @@ from .db import one, run, rows
 
 async def participant(c, owner):
     if owner in settings.admins:
-        await run(c, "INSERT INTO users(id) VALUES (:id) ON CONFLICT DO NOTHING", id=owner)
+        await run(
+            c,
+            "INSERT INTO users(id,valid_after) VALUES (:id,:now) ON CONFLICT DO NOTHING",
+            id=owner,
+            now=int(time()),
+        )
     return await one(c, "SELECT * FROM users WHERE id=:id AND active FOR UPDATE", id=owner)
 
 
@@ -52,7 +57,12 @@ async def admin(c, bot, user, message, action):
         )
     elif message.users_shared:
         shared = message.users_shared
-        if shared.request_id != user["request"] or len(shared.users) != 1 or user["target"]:
+        if (
+            user["action"] not in ("/grant_access", "/revoke_access")
+            or shared.request_id != user["request"]
+            or len(shared.users) != 1
+            or user["target"]
+        ):
             return
         target = shared.users[0].user_id
         await run(c, "UPDATE users SET target=:target WHERE id=:id", target=target, id=owner)
@@ -132,3 +142,49 @@ async def summary(c, bot, owner):
         note = " (неполные данные)" if row["missing"] else ""
         lines.append(f"{row['id']} · {status} · {row['spent']} USD{note}")
     await bot.send_message(owner, "\n".join(lines))
+
+
+async def reset(c, bot, user, action):
+    owner = user["id"]
+    if action == "/reset":
+        token = secrets.randbelow(2**31)
+        await run(
+            c,
+            "UPDATE users SET action='reset',request=:t,target=NULL WHERE id=:o",
+            t=token,
+            o=owner,
+        )
+        buttons = [
+            [
+                InlineKeyboardButton(text="Удалить мои данные", callback_data=f"reset:{token}"),
+                InlineKeyboardButton(text="Отмена", callback_data=f"keep:{token}"),
+            ]
+        ]
+        await bot.send_message(
+            owner,
+            "Удалить аккаунт и все данные из Autoposter? Я прекращу обработку данных, отменю запланированные публикации и отвяжу канал. Архив, файлы, черновики, копии переписки и история отправок в Autoposter удалятся. Сообщения в Telegram останутся. Обычному участнику для возвращения понадобится новый доступ от администратора.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        )
+        return
+    if user["action"] != "reset" or action.partition(":")[2] != str(user["request"]):
+        return
+    if action.startswith("keep:"):
+        await run(c, "UPDATE users SET action=NULL,request=NULL WHERE id=:o", o=owner)
+        await bot.send_message(owner, "Удаление отменено.")
+        return
+    await erase(c, owner)
+    await bot.send_message(owner, "Ваши данные удалены из Autoposter.")
+
+
+async def erase(c, owner):
+    from .files import remove_files
+
+    await remove_files(c, owner)
+    await run(
+        c,
+        """UPDATE expenses SET owner=NULL,model=NULL,kind=NULL,started=NULL,duration=NULL,
+        input_tokens=NULL,output_tokens=NULL,failed=NULL WHERE owner=:o""",
+        o=owner,
+    )
+    await run(c, "UPDATE users SET target=NULL,request=NULL,action=NULL WHERE target=:o", o=owner)
+    await run(c, "DELETE FROM users WHERE id=:o", o=owner)

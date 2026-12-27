@@ -33,3 +33,31 @@ async def test_revoke(db, monkeypatch):
     async with db.connect() as c:
         for table in ["jobs", "releases"]:
             assert (await one(c, f"SELECT state FROM {table}"))["state"] == "cancelled"
+
+
+async def test_reset(db, monkeypatch):
+    from src.jobs import process
+
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "admins", [1])
+    await access(bot, "/grant_access")
+    await receive(bot, event(2, "/start"))
+    await receive(bot, event(2, "Вопрос"))
+    async with db.begin() as c:
+        job = await one(c, "SELECT * FROM jobs")
+        await run(c, "INSERT INTO expenses(owner,cost,model) VALUES(2,1.5,'test')")
+    for choice in [1, 0]:
+        await receive(bot, event(2, "/reset"))
+        button = bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard[0][choice]
+        await receive(bot, event(2, button=button.callback_data))
+    await process(bot, job["id"])
+    await receive(bot, event(2, "/start"))
+    assert bot.send_message.call_args.args[1] == "Нет доступа"
+    await access(bot, "/grant_access")
+    async with db.connect() as c:
+        assert not await one(c, "SELECT * FROM jobs")
+        assert not (await one(c, "SELECT started FROM users WHERE id=2"))["started"]
+        assert await one(
+            c,
+            "SELECT cost FROM expenses WHERE owner IS NULL AND model IS NULL AND cost=1.5 LIMIT 1",
+        )

@@ -3,7 +3,7 @@ from contextlib import suppress
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .access import admin, participant
+from .access import admin, participant, reset
 from .cards import card, edit_action, paragraph, save
 from .db import engine, one, run
 from .dialogs import dialog, name_topic, new_topic
@@ -42,6 +42,9 @@ async def receive(bot, update):
             await bot.send_message(owner, "Нет доступа")
             return
         thread = message.message_thread_id or 0
+        if action == "/reset" or action.startswith(("reset:", "keep:")):
+            await reset(c, bot, user, action)
+            return
         if action.startswith("/") and action != "/cancel":
             await run(
                 c,
