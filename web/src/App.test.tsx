@@ -7,7 +7,7 @@ import { loginHint } from './api'
 const server = vi.fn()
 
 beforeEach(() => {
-  vi.stubGlobal('Telegram', { WebApp: { initData: 'test-auth', onEvent: vi.fn(), offEvent: vi.fn() } })
+  vi.stubGlobal('Telegram', { WebApp: { initData: 'test-auth', openTelegramLink: vi.fn(), close: vi.fn(), onEvent: vi.fn(), offEvent: vi.fn() } })
   vi.stubGlobal('fetch', server.mockReset())
   history.replaceState(null, '', '/')
 })
@@ -51,7 +51,7 @@ async function typeText(text: string) {
 }
 
 const example = {
-  id: 8, version: 3, title: 'Индексы', status: 'draft', attachment_id: null,
+  id: 8, dialog_url: 'https://t.me/demo_bot/9', version: 3, title: 'Индексы', status: 'draft', attachment_id: null,
   document: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Введение' }] }] },
 }
 
@@ -66,6 +66,8 @@ it('сохраняет тот же идентификатор при повто�
   expect(server).toHaveBeenCalledTimes(2)
   fireEvent.click(save)
   await screen.findByText('Пост сохранён')
+  fireEvent.click(screen.getByText('Открыть диалог'))
+  expect(window.Telegram?.WebApp.openTelegramLink).toHaveBeenCalledWith(example.dialog_url)
   expect(server.mock.calls[1][1].body).toEqual(server.mock.calls[2][1].body)
   expect(JSON.parse(server.mock.calls[2][1].body)).toMatchObject({
     request_id: expect.any(String), document: example.document,

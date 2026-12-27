@@ -4,7 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Button } from '@telegram-apps/telegram-ui'
 import { ArrowLeft } from 'lucide-react'
-import { api, ApiError, type Post } from './api'
+import { api, goToChat, ApiError, type Post } from './api'
 import { Toolbar } from './Toolbar'
 
 type Props = { initial?: Post, back: () => void }
@@ -70,6 +70,10 @@ export default function Editor({ initial, back }: Props) {
       }}>Сохранить</Button>}
     </header>
     <h1>Редактор</h1>
+    {post && !dirty && <>
+      <button onClick={() => goToChat(post.dialog_url)}>Открыть диалог</button>
+      <p>Если переход не сработал, откройте у бота тему «{post.title}».</p>
+    </>}
     {locked && <p>Чтобы изменить пост, сначала отмените публикацию.</p>}
     {save.isSuccess && !dirty && <p role="status">Пост сохранён</p>}
     {save.isSuccess && dirty && <p>Есть несохранённые изменения</p>}

@@ -7,6 +7,8 @@ declare global {
         initData: string
         ready(): void
         expand(): void
+        openTelegramLink(url: string): void
+        close(): void
         enableClosingConfirmation?(): void
         disableClosingConfirmation?(): void
       }
@@ -49,8 +51,17 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
 export type Post = {
   id: number
   title: string
+  dialog_url: string
   document: JSONContent
   version: number
   status: "draft" | "scheduled" | "published"
   attachment_id: number | null
+}
+
+export function goToChat(url: string) {
+  const app = window.Telegram?.WebApp
+  if (app && url.startsWith('https://t.me/')) {
+    app.openTelegramLink(url)
+    app.close()
+  }
 }
