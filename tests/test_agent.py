@@ -153,3 +153,38 @@ async def test_budget_rechecked_before_correction(api):
     with pytest.raises(ValueError, match="Лимит на сегодня"):
         await run("Напиши пост", paid=paid)
     assert len(requests) == 1
+
+
+def paragraph(text):
+    return {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+
+
+async def test_edit_preserves_manual_changes_and_marks(api):
+    run, replies, requests, _ = api
+    first = paragraph("Новое вступление")
+    first["content"][0]["marks"] = [{"type": "bold"}]
+    second = paragraph("Пояснение")
+    original = [first, second, paragraph("Длинный вывод")]
+    replies.append(response(tool("draft", blocks=[2, 1, "Итог"])))
+    result = await run(
+        "Поменяй местами первые два абзаца и сократи вывод",
+        document={"type": "doc", "content": original},
+        history=[("Напиши пост", "Старое вступление")],
+    )
+    assert result.document["content"] == [second, first, paragraph("Итог")]
+    assert "Новое вступление" in json.dumps(requests[0]["input"], ensure_ascii=False)
+    assert original[-1] == paragraph("Длинный вывод")
+
+
+@pytest.mark.parametrize("bad_index", [0, 2, -1, True])
+async def test_invalid_reference_requests_a_correction(api, bad_index):
+    run, replies, requests, _ = api
+    replies.extend(
+        [
+            response(tool("draft", blocks=[bad_index])),
+            response(tool("message", text="Уточните абзац")),
+        ]
+    )
+    result = await run("Сократи вывод", document={"type": "doc", "content": [paragraph("Пример")]})
+    assert result == Message(text="Уточните абзац")
+    assert len(requests) == 2
