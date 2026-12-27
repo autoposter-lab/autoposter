@@ -63,3 +63,48 @@ async def test_reset(db, monkeypatch):
             c,
             "SELECT cost FROM expenses WHERE owner IS NULL AND model IS NULL AND cost=1.5 LIMIT 1",
         )
+
+
+async def test_reset_removes_objects_and_invalidates_paid_call(db, monkeypatch):
+    import pytest
+    from cryptography.fernet import Fernet
+    from moto import mock_aws
+
+    from src.access import erase
+    from src.files import put, storage
+    from src.usage import Meter
+
+    monkeypatch.setattr(settings, "file_key", Fernet.generate_key().decode())
+    with mock_aws():
+        storage().create_bucket(Bucket=settings.bucket)
+        put("old", b"old")
+        async with db.begin() as c:
+            await run(c, "INSERT INTO users(id,started) VALUES(99,true)")
+            d = await one(c, "INSERT INTO dialogs(owner,thread) VALUES(99,0) RETURNING id")
+            await run(
+                c,
+                "INSERT INTO materials(dialog,name,mime,object_key) VALUES(:d,'old','text/plain','old')",
+                d=d["id"],
+            )
+            job = await one(
+                c,
+                "INSERT INTO jobs(dialog,prompt,state) VALUES(:d,'text','working') RETURNING id",
+                d=d["id"],
+            )
+        paid = Meter(99, "generate", job["id"], 0)
+        async with paid("test", "text") as usage:
+            async with db.begin() as c:
+                await erase(c, 99)
+                await run(c, "INSERT INTO users(id,started) VALUES(99,true)")
+            usage.update(input_tokens=42, cost=1)
+        assert storage().list_objects_v2(Bucket=settings.bucket)["KeyCount"] == 0
+        with pytest.raises(ValueError, match="отменено"):
+            async with paid("test", "text"):
+                pytest.fail("Повтор запроса после сброса")
+        async with db.connect() as c:
+            expense = await one(c, "SELECT * FROM expenses")
+            assert (
+                expense["cost"] == 1
+                and expense["owner"] is None
+                and expense["input_tokens"] is None
+            )
