@@ -698,3 +698,23 @@ async def test_edit_link_and_add_heading(api):
     assert draft.document["content"][1]["content"] == [
         {"type": "text", "text": "Новая подпись", "marks": [mark]}
     ]
+
+
+async def test_luna_empty_reasoning_turn_requests_direct_correction(api):
+    run, replies, requests, calls = api
+    replies.extend(
+        [
+            response(
+                {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [{"type": "summary_text", "text": "Анализ"}],
+                }
+            ),
+            response(tool("message", text="Готово")),
+        ]
+    )
+    result = await run("Что видно?", model="gpt-6-luna", preview=None)
+    assert result.text == "Готово" and len(calls) == 2
+    assert (requests[0].get("reasoning") or {}).get("effort") != "none"
+    assert requests[1]["reasoning"]["effort"] == "none"
