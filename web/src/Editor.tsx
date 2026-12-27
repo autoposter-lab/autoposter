@@ -17,7 +17,7 @@ export default function Editor({ initial, back }: Props) {
   const [requestId] = useState(() => crypto.randomUUID())
   const uncertain = useRef<string>()
   const [dirty, setDirty] = useState(false)
-  const locked = post?.status === 'scheduled'
+  const locked = post?.locked
   const editor = useEditor({
     content: initial?.document,
     editable: !locked,

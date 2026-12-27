@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Button, Spinner } from '@telegram-apps/telegram-ui'
 import { CalendarClock, ChevronRight, FilePenLine, MessageCircle, Plus, Send } from 'lucide-react'
-import { api, goToChat, type Post } from './api'
+import { api, goToChat, type PostSummary } from './api'
 
 const filters = {
   draft: 'Черновики',
@@ -17,8 +17,8 @@ const empty = {
 }
 
 export function Posts({ open }: { open: (id: number | 'new') => void }) {
-  const [status, select] = useState<Post['status']>('draft')
-  const posts = useQuery({ queryKey: ['posts', status], queryFn: () => api<Post[]>('/posts?status=' + status) })
+  const [status, select] = useState<PostSummary['status']>('draft')
+  const posts = useQuery({ queryKey: ['posts', status], queryFn: () => api<PostSummary[]>('/posts?status=' + status) })
   const cancel = useMutation({
     mutationFn: (id: number) => api('/releases/' + id + '/cancel', 'POST'),
     onSuccess: () => posts.refetch(),
@@ -34,7 +34,7 @@ export function Posts({ open }: { open: (id: number | 'new') => void }) {
       <Button before={<Plus size={18} />} onClick={() => open('new')}>Создать пост</Button>
     </header>
     <div className="filters">
-      {(Object.keys(filters) as Post['status'][]).map(key =>
+      {(Object.keys(filters) as PostSummary['status'][]).map(key =>
         <button key={key} aria-pressed={status === key} onClick={() => select(key)}>{filters[key]}</button>)}
     </div>
     {posts.isPending && <Spinner size="m" />}

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from time import time
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from aiogram import Bot
@@ -79,12 +79,19 @@ async def working(s: Authorized):
 Author = Annotated[Session, Depends(working)]
 
 
+POSTS = """SELECT d.*, r.due, r.id AS release_id, r.state AS release_state,
+    CASE WHEN r.due IS NOT NULL THEN 'scheduled'
+         WHEN d.published=d.version THEN 'published' ELSE 'draft' END AS status
+    FROM dialogs d LEFT JOIN releases r ON r.dialog=d.id AND r.state IN ('pending','sending')
+    WHERE d.owner=:o"""
+
+
 async def dialog(s: Session, post_id: int, *, lock=False):
-    sql = "SELECT * FROM dialogs WHERE owner=:o AND id=:id AND document IS NOT NULL"
+    sql = POSTS + " AND d.id=:id"
     if lock:
-        sql += " FOR UPDATE"
+        sql += " FOR UPDATE OF d"
     d = await one(s.c, sql, o=s.owner, id=post_id)
-    if not d:
+    if not d or not d["document"]:
         raise HTTPException(404, "Пост недоступен.")
     return d
 
@@ -95,7 +102,13 @@ def summary(d):
         "title": " ".join(cards.plain(d["document"]).split())[:120],
         "topic": d["title"] or "Общий диалог",
         "dialog_url": cards.dialog_url(d),
-        "status": "draft",
+        "status": d.get("status", "draft"),
+        "scheduled_at": publishing.local(d["due"]).strftime(publishing.ISO_FORMAT)
+        if d.get("due")
+        else None,
+        "timezone": settings.timezone,
+        "locked": bool(d.get("release_id")),
+        "release_id": d.get("release_id") if d.get("release_state") == "pending" else None,
     }
 
 
@@ -110,10 +123,13 @@ async def details(s: Session, d):
 
 
 @router.get("/posts")
-async def posts(s: Author):
+async def posts(s: Authorized, status: Literal["draft", "scheduled", "published"] = "draft"):
+    if status != "scheduled":
+        await working(s)
     dialogs = await rows(
         s.c,
-        "SELECT * FROM dialogs WHERE owner=:o AND document IS NOT NULL ORDER BY id DESC",
+        f"SELECT * FROM ({POSTS}) AS posts WHERE document IS NOT NULL AND status=:status ORDER BY due, id DESC",
+        status=status,
         o=s.owner,
     )
     return [summary(d) for d in dialogs]
@@ -142,7 +158,7 @@ async def create(s: Author, data: NewPost):
     # Первый запрос мог завершиться на сервере до потери ответа в редакторе.
     d = await one(
         s.c,
-        "SELECT * FROM dialogs WHERE owner=:o AND request_id=:request",
+        POSTS + " AND d.request_id=:request",
         o=s.owner,
         request=data.request_id,
     )
@@ -202,3 +218,18 @@ async def channel(s: Author):
         except ValueError:
             connected = False
     return {"name": s.user["name"], "connected": connected, "can_publish": connected}
+
+
+@router.post("/releases/{release_id}/cancel")
+async def cancel(s: Authorized, release_id: int):
+    await publishing.cancel(s.c, s.bot, s.owner, release_id)
+    return {}
+
+
+@router.post("/posts/{post_id}/preview")
+async def preview(s: Author, post_id: int):
+    d = await dialog(s, post_id, lock=True)
+    if d["status"] != "published":
+        raise HTTPException(409, "Пост изменился. Откройте его заново.")
+    await publishing.preview(s.c, s.bot, d)
+    return {"dialog_url": cards.dialog_url(d)}

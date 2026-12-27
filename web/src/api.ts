@@ -59,7 +59,7 @@ export async function image(id: number) {
 
 export type Material = { id: number, name: string, image: boolean }
 
-export type Post = {
+export type PostSummary = {
   id: number
   title: string
   topic: string
@@ -67,9 +67,13 @@ export type Post = {
   timezone: string
   release_id: number | null
   dialog_url: string
+  locked: boolean
+  status: "draft" | "scheduled" | "published"
+}
+
+export type Post = PostSummary & {
   document: JSONContent
   version: number
-  status: "draft" | "scheduled" | "published"
   attachment_id: number | null
   files: Material[]
 }

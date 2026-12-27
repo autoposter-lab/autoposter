@@ -138,3 +138,40 @@ async def test_channel_rights(web, db):
     assert (await client.get("/api/channel")).json()["can_publish"]
     bot.get_chat_member.return_value.status = "left"
     assert not (await client.get("/api/channel")).json()["can_publish"]
+
+
+async def test_filters_cancel_and_republish(web, db, monkeypatch):
+    client, bot, post_id = web
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET channel=-100123,name='Архив',connected=now() WHERE id=1")
+        result = await run(
+            c,
+            """INSERT INTO releases(dialog,channel,version,document,due)
+            SELECT id,-100123,version,document,now()+interval '1 day' FROM dialogs RETURNING id""",
+        )
+        release_id = result.scalar_one()
+    assert (await client.get("/api/posts")).json() == []
+    edit = {"version": 1, "document": paragraph("Исправление"), "attachment_id": None}
+    url = f"/api/posts/{post_id}"
+    assert (await client.put(url, json=edit)).status_code == 409
+    monkeypatch.setattr(settings, "limit", 0)
+    assert (await client.get("/api/posts")).status_code == 429
+    scheduled = (await client.get("/api/posts?status=scheduled")).json()
+    assert scheduled[0]["release_id"] == release_id
+    assert scheduled[0]["scheduled_at"]
+    cancel = f"/api/releases/{release_id}/cancel"
+    assert (await client.post(cancel, headers={"Authorization": signed(2)})).status_code == 422
+    assert (await client.post(cancel)).status_code == 200
+    monkeypatch.setattr(settings, "limit", None)
+    assert (await client.get("/api/posts")).json()[0]["id"] == post_id
+
+    async with db.begin() as c:
+        await run(c, "UPDATE dialogs SET published=version")
+    assert (await client.get("/api/posts")).json() == []
+    assert (await client.get("/api/posts?status=published")).json()[0]["id"] == post_id
+    bot.get_chat_member.return_value.status = "creator"
+    assert (await client.post(url + "/preview")).status_code == 200
+    assert bot.send_rich_message.await_args.kwargs["chat_id"] == 1
+    assert (await client.put(url, json=edit)).status_code == 200
+    assert (await client.post(url + "/preview")).status_code == 409
+    assert (await client.get("/api/posts")).json()[0]["title"] == "Исправление"
