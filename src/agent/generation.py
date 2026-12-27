@@ -3,7 +3,7 @@ import json
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -68,6 +68,9 @@ INSTRUCTIONS = """
 и номер страницы, если он есть. При расхождении источников покажи оба значения
 со ссылками и уточни выбор через message. Если данных не хватает, попроси их.
 В blocks включай только предназначенные читателю ссылки.
+По просьбе об архиве вызывай posts. Укажи даты, фрагменты и ссылки на оригиналы.
+Пустая выдача не доказывает, что автор никогда не обсуждал тему. Предложи уточнить запрос.
+Для поста без текста укажи наличие вложения без догадок о его содержимом.
 """
 
 
@@ -161,6 +164,26 @@ async def generate(
                     opened.add(url)
                     return content
 
+            archive_links: set[str] = set()
+            incomplete = False
+
+            @agent.tool_plain(sequential=True)
+            async def posts(
+                action: Literal["search", "recent", "read"],
+                query: str = "",
+                message_id: int = 0,
+                start: str | None = None,
+                end: str | None = None,
+            ) -> dict:
+                """Поиск по query, последние публикации или чтение по message_id. Даты ГГГГ-ММ-ДД."""
+                nonlocal incomplete
+                data = await archive(
+                    action=action, query=query, message_id=message_id, start=start, end=end
+                )
+                incomplete |= data.get("incomplete", False)
+                archive_links.update(row["url"] for row in data["posts"] if row.get("url"))
+                return data
+
             original = document["content"] if document else []
 
             @agent.output_validator
@@ -173,7 +196,7 @@ async def generate(
                         raise ModelRetry(
                             "Приведи в text точные ссылки на прочитанные страницы рядом с фактами."
                         )
-                    if citations - opened - set(links("\n".join(texts))):
+                    if citations - opened - archive_links - set(links("\n".join(texts))):
                         raise ModelRetry("Используй только проверенные ссылки.")
                 if isinstance(output, Proposal):
                     build_document(output.blocks, original)
@@ -205,6 +228,10 @@ async def generate(
         raise ValueError("Модель недоступна. Повторите просьбу позже.") from None
 
     output = result.output
+    if incomplete:
+        output.text = (
+            output.text + "\nПоиск по смыслу неполный. Проверьте также по словам."
+        ).strip()
     if isinstance(output, Message):
         return output
     return Draft(build_document(output.blocks, original), output.text)

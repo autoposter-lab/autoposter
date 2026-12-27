@@ -277,7 +277,7 @@ async def test_conflicting_pages_and_untrusted_commands(api, monkeypatch):
     )
     assert await run("Сравни две статьи", urls=urls) == Message(text=answer)
     assert len(requests) == 4
-    assert {t["name"] for t in requests[-1]["tools"]} == {"page", "message", "draft"}
+    assert {t["name"] for t in requests[-1]["tools"]} == {"page", "message", "draft", "posts"}
 
 
 async def test_sources_stay_in_author_note(api, monkeypatch):
@@ -293,3 +293,25 @@ async def test_sources_stay_in_author_note(api, monkeypatch):
     result = await run("Напиши пост по статье", urls=[url])
     assert url in result.text
     assert url not in str(result.document)
+
+
+async def test_archive_tool_uses_author_context_and_warns(api):
+    run, replies, requests, _ = api
+    archive = AsyncMock(
+        return_value={
+            "posts": [{"url": "https://t.me/c/123/4", "text": "B-tree"}],
+            "incomplete": True,
+        }
+    )
+    replies.extend(
+        [
+            response(tool("posts", action="search", query="индексы")),
+            response(tool("message", text="B-tree https://t.me/c/123/4")),
+        ]
+    )
+    result = await run("Что писал про индексы?", archive=archive)
+    assert "неполный" in result.text
+    assert "B-tree" in str(requests[1]["input"])
+    archive.assert_awaited_once_with(
+        action="search", query="индексы", message_id=0, start=None, end=None
+    )

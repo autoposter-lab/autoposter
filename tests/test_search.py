@@ -119,3 +119,36 @@ async def test_edited_while_embedding(archive, monkeypatch):
     await index(1, AsyncMock())
     async with archive.connect() as c:
         assert not await rows(c, "SELECT * FROM vectors")
+
+
+async def test_rank_fusion_and_semantic_match(archive, vectors, monkeypatch):
+    paid, _, _ = vectors
+    await index(1, paid)
+    async with archive.begin() as c:
+        await run(
+            c,
+            """INSERT INTO vectors (post,version,part,embedding)
+                       SELECT post,version,1,embedding FROM vectors""",
+        )
+        await run(
+            c,
+            """UPDATE vectors SET embedding=CAST(:vector AS vector)
+                       WHERE post IN (SELECT id FROM posts WHERE message_id=2)""",
+            vector=json.dumps([0.0, 1.0] + [0.0] * 1534),
+        )
+
+    for query in ("B-tree", "Как мы ускорили выборку?"):
+        result = await lookup(1, paid, query=query)
+        assert [row["message_id"] for row in result["posts"]] == [1, 2]
+        assert not result["incomplete"]
+
+    async with archive.begin() as c:
+        await run(c, "UPDATE posts SET version=version+1 WHERE message_id=1")
+    result = await lookup(1, paid, query="ускорили")
+    assert result["incomplete"]
+    assert [row["message_id"] for row in result["posts"]] == [2]
+
+    monkeypatch.setattr("src.search.embed", AsyncMock(return_value=[]))
+    result = await lookup(1, paid, query="B-tree")
+    assert [row["message_id"] for row in result["posts"]] == [1]
+    assert result["incomplete"]

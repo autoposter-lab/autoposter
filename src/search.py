@@ -60,19 +60,58 @@ async def lookup(
         sql = f"SELECT {FIELDS}, p.body {SCOPE} AND p.message_id=:message_id"
         params["message_id"] = message_id
     elif action == "search" and query.strip():
-        sql = f"""
-        SELECT {FIELDS}, ts_headline('russian',p.body,plainto_tsquery('russian',:query)) AS body
-        {SCOPE} AND to_tsvector('russian',p.body) @@ plainto_tsquery('russian',:query)
-        ORDER BY ts_rank(to_tsvector('russian',p.body),plainto_tsquery('russian',:query)) DESC,
-                 p.published DESC, p.message_id DESC LIMIT 10
-        """
-        params["query"] = query
+        return await hybrid(query, params, paid)
     else:
         raise ValueError("Уточните запрос для поиска по архиву.")
 
     async with engine.connect() as c:
         matches = await rows(c, sql, **params)
     return {"posts": [format_post(row) for row in matches]}
+
+
+async def hybrid(query: str, params: dict, paid: Callable) -> dict:
+    async with engine.connect() as c:
+        coverage = await one(
+            c,
+            f"""
+            SELECT count(*) AS total, count(*) FILTER(WHERE EXISTS (
+                SELECT FROM vectors v WHERE v.post=p.id AND v.version=p.version
+            )) AS indexed {SCOPE} AND btrim(p.body)<>''
+        """,
+            **params,
+        )
+    vectors = await embed(query, paid) if coverage.indexed else []
+    # Обе выдачи строятся на одном снимке архива. Вклад публикации в каждом списке
+    # зависит от места, а для нескольких фрагментов учитываем ближайший.
+    sql = f"""
+        WITH eligible AS (
+            SELECT p.* {SCOPE} AND btrim(p.body)<>''
+        ), words AS (
+            SELECT id, row_number() OVER (ORDER BY ts_rank(to_tsvector('russian',body),
+                plainto_tsquery('russian',:query)) DESC, published DESC, id DESC) AS position
+            FROM eligible
+            WHERE to_tsvector('russian',body) @@ plainto_tsquery('russian',:query)
+        ), semantic AS (
+            SELECT p.id, row_number() OVER (
+                ORDER BY min(v.embedding <=> CAST(:vector AS vector)),p.id DESC
+            ) AS position
+            FROM eligible p JOIN vectors v ON v.post=p.id AND p.version=v.version
+            WHERE CAST(:vector AS vector) IS NOT NULL GROUP BY p.id
+        )
+        SELECT {FIELDS}, ts_headline('russian',p.body,plainto_tsquery('russian',:query)) AS body
+        FROM eligible p LEFT JOIN words w USING(id) LEFT JOIN semantic s USING(id)
+        WHERE w.position IS NOT NULL OR s.position IS NOT NULL
+        ORDER BY coalesce(1.0/(60+w.position),0)+coalesce(1.0/(60+s.position),0) DESC,
+                 p.published DESC,p.message_id DESC LIMIT 10
+    """
+    async with engine.connect() as c:
+        matches = await rows(
+            c, sql, **params, query=query, vector=json.dumps(vectors[0]) if vectors else None
+        )
+    return {
+        "posts": [format_post(row) for row in matches],
+        "incomplete": coverage.total > coverage.indexed or bool(coverage.total and not vectors),
+    }
 
 
 MODEL = "text-embedding-3-small"
