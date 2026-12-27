@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from . import cards, files, rich
+from . import cards, files, publishing, rich
 from .config import settings
 from .db import engine, one, rows
 from .onboarding import DESCRIPTION
@@ -191,3 +191,14 @@ async def edit(s: Author, post_id: int, data: EditPost):
         raise HTTPException(409, str(exc)) from exc
     await cards.card(s.c, s.bot, saved)
     return await details(s, saved)
+
+
+@router.get("/channel")
+async def channel(s: Author):
+    connected = s.user["connected"] is not None
+    if connected:
+        try:
+            await publishing.rights(s.bot, s.owner, s.user["channel"])
+        except ValueError:
+            connected = False
+    return {"name": s.user["name"], "connected": connected, "can_publish": connected}

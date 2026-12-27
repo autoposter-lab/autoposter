@@ -121,3 +121,20 @@ async def test_empty_and_unconfirmed_topic(web):
     assert "Текст остался в редакторе" in response.json()["detail"]
     bot.create_forum_topic.assert_awaited_once()
     assert len((await client.get("/api/posts")).json()) == 1
+
+
+async def test_channel_rights(web, db):
+    client, bot, _ = web
+    assert (await client.get("/api/channel")).json()["name"] is None
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET channel=-100123,name='Архив' WHERE id=1")
+    imported = (await client.get("/api/channel")).json()
+    assert imported["name"] == "Архив"
+    assert not imported["connected"]
+    bot.get_chat_member.assert_not_called()
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET connected=now() WHERE id=1")
+    bot.get_chat_member.return_value.status = "creator"
+    assert (await client.get("/api/channel")).json()["can_publish"]
+    bot.get_chat_member.return_value.status = "left"
+    assert not (await client.get("/api/channel")).json()["can_publish"]
