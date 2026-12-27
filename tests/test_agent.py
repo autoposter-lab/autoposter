@@ -1,0 +1,155 @@
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx2
+import pytest
+from openai import AsyncOpenAI
+
+from src.agent import Draft, Message, generate
+
+
+def tool(name, **args):
+    return {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": name,
+        "arguments": json.dumps(args),
+    }
+
+
+def response(*outputs):
+    return httpx2.Response(
+        200,
+        json={
+            "id": "resp_1",
+            "object": "response",
+            "model": "gpt-4.1-mini",
+            "status": "completed",
+            "created_at": 1760000000,
+            "output": outputs,
+            "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        },
+    )
+
+
+@pytest.fixture
+def api(monkeypatch):
+    monkeypatch.setenv("PYDANTIC_AI_NO_VERSION_CHECK", "1")
+    replies: list[Any] = []
+    requests, calls = [], []
+
+    async def respond(request):
+        assert request.url.path == "/v1/responses"
+        requests.append(json.loads(request.content))
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if callable(reply):
+            return await reply()
+        return reply
+
+    def client(**kwargs):
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
+        return AsyncOpenAI(http_client=http, **kwargs)
+
+    monkeypatch.setattr("src.agent.generation.AsyncOpenAI", client)
+
+    @asynccontextmanager
+    async def paid(model, kind):
+        info: dict = {}
+        calls.append((model, kind, info))
+        yield info
+
+    async def run(prompt, **kwargs):
+        config: dict = {
+            "model": "gpt-4.1-mini",
+            "image_model": "vision",
+            "api_key": "test",
+            "paid": paid,
+            "timeout": 5,
+            "max_calls": 5,
+            "document": None,
+            "history": [],
+            "urls": [],
+            "materials": AsyncMock(return_value=([], [])),
+            "archive": AsyncMock(),
+        }
+        return await generate(prompt, **(config | kwargs))
+
+    return run, replies, requests, calls
+
+
+async def test_two_paragraphs_without_archive(api):
+    run, replies, requests, calls = api
+    paragraphs = ["Индекс помогает быстро найти строку.", "Как указатель в книге."]
+    replies.append(response(tool("draft", blocks=paragraphs)))
+    result = await run("Напиши пост об индексах в двух абзацах")
+    assert isinstance(result, Draft)
+    assert [b["content"][0]["text"] for b in result.document["content"]] == paragraphs
+    assert requests[0]["store"] is False
+    assert calls[0][2]["input_tokens"] == 10
+    assert calls[0][2]["output_tokens"] == 5
+
+
+@pytest.mark.parametrize(
+    "prompt,answer",
+    [("Что такое индекс?", "Это структура данных."), ("Предложи темы", "Для кого пишем?")],
+)
+async def test_message(api, prompt, answer):
+    run, replies, *_ = api
+    replies.append(response(tool("message", text=answer)))
+    assert await run(prompt) == Message(text=answer)
+
+
+@pytest.mark.parametrize("blocks", [[], ["   "]])
+async def test_invalid_draft_rejected_after_one_correction(api, blocks):
+    run, replies, requests, calls = api
+    replies.extend([response(tool("draft", blocks=blocks)) for _ in range(2)])
+    with pytest.raises(ValueError, match="сохранить"):
+        await run("Напиши пост")
+    assert len(calls) == len(requests) == 2
+    assert all(call[2]["output_tokens"] == 5 for call in calls)
+
+
+async def test_call_limit(api):
+    run, replies, requests, calls = api
+    replies.append(response(tool("draft", blocks=[])))
+    with pytest.raises(ValueError, match="число вызовов"):
+        await run("Напиши пост", max_calls=1)
+    assert len(requests) == len(calls) == 1
+
+
+@pytest.mark.parametrize("error", [httpx2.ReadTimeout("secret"), httpx2.Response(503)])
+async def test_no_retry_after_transport_error(api, error):
+    run, replies, requests, calls = api
+    replies.append(error)
+    with pytest.raises(ValueError, match="недоступна"):
+        await run("Напиши пост")
+    assert len(requests) == len(calls) == 1
+    assert calls[0][2] == {}
+
+
+async def test_timeout(api):
+    run, replies, requests, calls = api
+    replies.append(lambda: asyncio.sleep(5))
+    with pytest.raises(ValueError, match="истекло"):
+        await run("Напиши пост", timeout=1)
+    assert len(requests) == len(calls) == 1
+
+
+async def test_budget_rechecked_before_correction(api):
+    run, replies, requests, _ = api
+    replies.append(response(tool("draft", blocks=[])))
+
+    @asynccontextmanager
+    async def paid(model, kind):
+        if requests:
+            raise ValueError("Лимит на сегодня исчерпан")
+        yield {}
+
+    with pytest.raises(ValueError, match="Лимит на сегодня"):
+        await run("Напиши пост", paid=paid)
+    assert len(requests) == 1
