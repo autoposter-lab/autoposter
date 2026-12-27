@@ -1,0 +1,44 @@
+* { box-sizing: border-box }
+body {
+  --paper: var(--tg-theme-bg-color, #fff);
+  --ink: var(--tg-theme-text-color, #152238);
+  --accent: var(--tg-theme-button-color, #126abd);
+  --muted: var(--tg-theme-hint-color, #576780);
+  --line: var(--tg-theme-section-separator-color, #dce5ef);
+  --danger: var(--tg-theme-destructive-text-color, #bd302b);
+  background: var(--tg-theme-secondary-bg-color, #f1f5fa);
+}
+main {
+  max-width: 720px;
+  margin: auto;
+  padding: 18px 16px calc(24px + env(safe-area-inset-bottom));
+  font: 16px/1.45 system-ui, sans-serif;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+section { background: var(--paper); padding: 16px; border-radius: 16px; margin-block: 12px }
+h1 { margin: 0; font-size: 26px; letter-spacing: -.7px }
+h2 { font-size: 18px; margin: 0 }
+p { margin: 8px 0; color: var(--muted); font-size: 15px }
+button, select, input { font: inherit }
+button {
+  background: none;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  min-height: 42px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+}
+button svg { flex: none; width: 20px; height: 20px }
+button:active { opacity: .7 }
+button:disabled { cursor: default; opacity: .45 }
+.post { text-align: left; width: 100%; color: var(--ink); justify-content: space-between }
+.post svg { color: var(--muted) }
+.empty { padding: 44px 24px; text-align: center }
+.empty svg { color: var(--accent); margin-bottom: 12px }
+[role=alert] { color: var(--danger) }

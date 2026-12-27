@@ -1,0 +1,8 @@
+import { createRoot } from 'react-dom/client'
+import '@telegram-apps/telegram-ui/dist/styles.css'
+import './styles.css'
+import { App } from './App'
+
+createRoot(document.getElementById('root')!).render(<App />)
+window.Telegram?.WebApp.ready()
+window.Telegram?.WebApp.expand()
