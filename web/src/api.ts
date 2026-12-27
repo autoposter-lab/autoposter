@@ -51,6 +51,9 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
 export type Post = {
   id: number
   title: string
+  scheduled_at: string | null
+  timezone: string
+  release_id: number | null
   dialog_url: string
   document: JSONContent
   version: number

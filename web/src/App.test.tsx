@@ -110,3 +110,28 @@ it.each([
   fireEvent.click(screen.getByText('Мой канал'))
   await screen.findByText(expected)
 })
+
+it('даёт отменить публикацию по номеру выпуска даже при дневном лимите', async () => {
+  const scheduled = { ...example, scheduled_at: '2027-01-03T18:00', timezone: 'UTC', release_id: 12 }
+  server.mockResolvedValueOnce(Response.json({ detail: 'Лимит на сегодня исчерпан. Возвращайтесь завтра.' }, { status: 429 }))
+    .mockResolvedValueOnce(Response.json([scheduled])).mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json([]))
+  vi.stubGlobal('confirm', vi.fn(() => true))
+  render(<App />)
+  await screen.findByText(/Лимит на сегодня исчерпан/)
+  fireEvent.click(screen.getByText('Запланированные'))
+  await screen.findByText(/18:00/)
+  fireEvent.click(screen.getByText('Отменить публикацию'))
+  await screen.findByText('Нет запланированных публикаций')
+  expect(server.mock.calls[2][0]).toBe('/api/releases/12/cancel')
+})
+
+it('для повторной публикации запрашивает предпросмотр в чате', async () => {
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json([example]))
+    .mockResolvedValueOnce(Response.json({ dialog_url: example.dialog_url }))
+  render(<App />)
+  fireEvent.click(screen.getByText('Опубликованные'))
+  fireEvent.click(await screen.findByText('Опубликовать снова'))
+  await waitFor(() => expect(window.Telegram?.WebApp.openTelegramLink).toHaveBeenCalledWith(example.dialog_url))
+  expect(server.mock.calls[2][0]).toBe('/api/posts/8/preview')
+})
