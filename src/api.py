@@ -217,7 +217,12 @@ async def channel(s: Author):
             await publishing.rights(s.bot, s.owner, s.user["channel"])
         except ValueError:
             connected = False
-    return {"name": s.user["name"], "connected": connected, "can_publish": connected}
+    return {
+        "name": s.user["name"],
+        "connected": connected,
+        "can_publish": connected,
+        **await archive.status(s.c, s.owner),
+    }
 
 
 @router.post("/releases/{release_id}/cancel")
@@ -266,4 +271,10 @@ async def inspect_archive(s: Author, request: Request):
 @router.post("/archive")
 async def import_archive(s: Author, request: Request):
     await archive.start_import(s.c, s.user, await export_file(request))
+    return {}
+
+
+@router.delete("/archive")
+async def clear_archive(s: Authorized):
+    await archive.clear(s.c, s.user)
     return {}

@@ -213,3 +213,21 @@ async def test_archive_check(web, db, monkeypatch):
     assert "Заметки" in (await client.post(url, json=data)).json()["detail"]
     monkeypatch.setattr(settings, "export_limit", 5)
     assert (await client.post("/api/archive", json=data)).status_code == 413
+
+
+async def test_archive_status_and_clear(web, db):
+    client, _, _ = web
+    data = {
+        "name": "История",
+        "type": "public_channel",
+        "id": 123,
+        "messages": [{"id": 9, "date": 1770000000, "text": "Материал"}, {"type": "service"}],
+    }
+    assert (await client.post("/api/archive", json=data)).status_code == 200
+    channel = (await client.get("/api/channel")).json()
+    assert channel["name"] == "История" and channel["importing"] and channel["skipped"] == 1
+    assert (await client.delete("/api/archive")).status_code == 200
+    channel = (await client.get("/api/channel")).json()
+    assert channel["name"] == "История" and not channel["importing"]
+    async with db.begin() as c:
+        assert (await run(c, "SELECT count(*) FROM imports")).scalar_one() == 0
