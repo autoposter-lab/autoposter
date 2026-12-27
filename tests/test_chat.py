@@ -71,3 +71,19 @@ async def test_consent(db, monkeypatch):
     assert "О чём" in bot.send_message.call_args.args[1]
     await receive(bot, event(1, "/help"))
     assert "/new" in bot.send_message.call_args.args[1]
+
+
+async def test_topics(db, monkeypatch):
+    from types import SimpleNamespace
+
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    bot.create_forum_topic.side_effect = [SimpleNamespace(message_thread_id=i) for i in [3, 4]] + [
+        TimeoutError()
+    ]
+    for thread in (3, 4):
+        await receive(bot, event(1, "/new"))
+        assert bot.send_message.call_args.kwargs["message_thread_id"] == thread
+    await receive(bot, event(1, "/new"))
+    assert "Не удалось" in bot.send_message.call_args.args[1]

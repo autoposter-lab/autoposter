@@ -1,3 +1,4 @@
+from .dialogs import new_topic
 from .onboarding import greet
 from .access import admin, participant
 from .db import engine, one
@@ -35,4 +36,7 @@ async def receive(bot, update):
             return
         thread = message.message_thread_id or 0
         if await greet(c, bot, user, thread, action):
+            return
+        if action == "/new":
+            await new_topic(c, bot, owner, thread)
             return
