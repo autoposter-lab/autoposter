@@ -4,6 +4,7 @@ from . import agent
 from .cards import card, plain, save
 from .config import settings
 from .db import engine, one, rows, run
+from .progress import progress
 from .usage import Meter
 
 
@@ -58,20 +59,22 @@ async def process(bot, item_id):
     result = None
     error = ""
     try:
-        result = await agent.generate(
-            job["prompt"],
-            history=[(r["prompt"], r["answer"]) for r in history],
-            document=job["document"],
-            urls=[r["name"] for r in links],
-            materials=partial(materials, owner, job["dialog"], job["cutoff"]),
-            archive=partial(lookup, owner, paid),
-            paid=paid,
-            model=settings.model,
-            image_model=settings.image_model,
-            api_key=settings.api_key,
-            timeout=settings.timeout,
-            max_calls=settings.max_calls,
-        )
+        async with progress(bot, job, attempt) as preview:
+            result = await agent.generate(
+                job["prompt"],
+                history=[(r["prompt"], r["answer"]) for r in history],
+                document=job["document"],
+                urls=[r["name"] for r in links],
+                materials=partial(materials, owner, job["dialog"], job["cutoff"]),
+                archive=partial(lookup, owner, paid),
+                paid=paid,
+                model=settings.model,
+                image_model=settings.image_model,
+                api_key=settings.api_key,
+                timeout=settings.timeout,
+                max_calls=settings.max_calls,
+                preview=preview,
+            )
     except ValueError as exc:
         error = str(exc)
     except (RuntimeError, OSError, TimeoutError):

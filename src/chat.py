@@ -169,7 +169,6 @@ async def route(c, bot, d, message, action):
         text=text,
     )
     await enqueue(c, "generate", job["id"], dialog=d["id"])
-    await bot.send_message(owner, "Задание принято.", message_thread_id=thread)
 
 
 async def receipt(c, bot, d):

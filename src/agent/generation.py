@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from openai import AsyncOpenAI, OpenAIError
 from openai.types.responses import ResponseInputContentParam
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 from pydantic_ai import Agent, ModelRetry, ToolOutput, UsageLimits
 from pydantic_ai.exceptions import (
     AgentRunError,
@@ -105,10 +105,33 @@ def build_document(blocks: list[Text | int], original: list[dict]) -> dict:
     return {"type": "doc", "content": content}
 
 
+_message = TypeAdapter(Message)
+_proposal = TypeAdapter(Proposal)
+
+
+def preview_text(response: ModelResponse, *, new_post: bool) -> str:
+    # Аргументы инструментов и рассуждения модели не предназначены для чата.
+    calls = response.tool_calls
+    if len(calls) != 1 or not isinstance(calls[0].args, str):
+        return ""
+    name, args = calls[0].tool_name, calls[0].args
+    with suppress(ValidationError):
+        if name == "message":
+            return _message.validate_json(args, experimental_allow_partial="trailing-strings").text
+        if name == "draft" and new_post:
+            proposal = _proposal.validate_json(args, experimental_allow_partial="trailing-strings")
+            return "\n".join(b for b in proposal.blocks if isinstance(b, str))
+    return ""
+
+
 class MeteredModel(WrapperModel):
-    def __init__(self, model: Model, paid: Paid):
+    def __init__(
+        self, model: Model, paid: Paid, preview: Callable[[str], None] | None, *, new_post: bool
+    ):
         super().__init__(model)
         self.paid = paid
+        self.preview = preview
+        self.new_post = new_post
 
     async def request(
         self,
@@ -118,7 +141,16 @@ class MeteredModel(WrapperModel):
     ) -> ModelResponse:
         # Исправление формата тоже проходит через request и требует новой проверки лимита.
         async with self.paid(self.model_name, "text") as usage:
-            response = await super().request(messages, model_settings, model_request_parameters)
+            if self.preview is None:
+                response = await super().request(messages, model_settings, model_request_parameters)
+            else:
+                async with super().request_stream(
+                    messages, model_settings, model_request_parameters
+                ) as stream:
+                    async for _ in stream:
+                        if text := preview_text(stream.get(), new_post=self.new_post):
+                            self.preview(text)
+                    response = stream.get()
             if not response.usage.unmeasured_requests:
                 usage.update(
                     input_tokens=response.usage.input_tokens,
@@ -126,6 +158,8 @@ class MeteredModel(WrapperModel):
                 )
                 with suppress(LookupError, ValueError):
                     usage["cost"] = float(response.cost().total_price)
+            if response.state != "complete":
+                raise ValueError("Ответ модели прервался. Повторите просьбу.")
             return response
 
 
@@ -171,6 +205,7 @@ async def generate(
     api_key: str,
     timeout: int,
     max_calls: int,
+    preview: Callable[[str], None] | None = None,
 ) -> Message | Draft:
     if re.match(
         r"\s*(?:опубликуй(?:те)?|запланируй(?:те)?|отправь(?:те)? в канал)\b", prompt, re.IGNORECASE
@@ -190,24 +225,27 @@ async def generate(
             topic = public_topic(prompt)
             sources = await search(client, model, topic, paid) if topic else []
             texts, images = await materials()
+            files_only = bool(ONLY_FILES.search(prompt))
+            article_only = bool(ONLY_ARTICLE.search(prompt))
+            allowed = (
+                [] if files_only or NO_WEB.search(prompt) else list(dict.fromkeys(urls + sources))
+            )
+            # Ссылки на источники проверяем по полному ответу до показа автору.
+            if allowed:
+                preview = None
 
             provider = OpenAIProvider(openai_client=client)
             backend = OpenAIResponsesModel(
                 model, provider=provider, settings=OpenAIResponsesModelSettings(openai_store=False)
             )
             agent: Agent[None, Message | Proposal] = Agent(
-                MeteredModel(backend, paid),
+                MeteredModel(backend, paid, preview, new_post=document is None),
                 instructions=INSTRUCTIONS,
                 output_type=[
                     ToolOutput(Message, name="message"),
                     ToolOutput(Proposal, name="draft"),
                 ],
                 retries=1,
-            )
-            files_only = bool(ONLY_FILES.search(prompt))
-            article_only = bool(ONLY_ARTICLE.search(prompt))
-            allowed = (
-                [] if files_only or NO_WEB.search(prompt) else list(dict.fromkeys(urls + sources))
             )
             opened: set[str] = set()
             if allowed:

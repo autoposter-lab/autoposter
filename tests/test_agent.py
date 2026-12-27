@@ -49,6 +49,9 @@ def api(monkeypatch):
             raise reply
         if callable(reply):
             return await reply()
+        if requests[-1].get("stream") and reply.headers.get("content-type") == "application/json":
+            (item,) = reply.json()["output"]
+            return stream(item["name"], item["arguments"])
         return reply
 
     def client(**kwargs):
@@ -76,6 +79,7 @@ def api(monkeypatch):
             "urls": [],
             "materials": AsyncMock(return_value=([], [])),
             "archive": AsyncMock(),
+            "preview": lambda _: None,
         }
         return await generate(prompt, **(config | kwargs))
 
@@ -102,6 +106,82 @@ async def test_message(api, prompt, answer):
     run, replies, *_ = api
     replies.append(response(tool("message", text=answer)))
     assert await run(prompt) == Message(text=answer)
+
+
+def stream(name, *chunks, complete=True):
+    item = tool(name) | {"id": "fc_1", "arguments": "".join(chunks)}
+    final = response(item).json()
+    events = [
+        {"type": "response.created", "response": final | {"status": "in_progress", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": item | {"arguments": ""}},
+    ]
+    for chunk in chunks:
+        events.append(
+            {
+                "type": "response.function_call_arguments.delta",
+                "output_index": 0,
+                "item_id": "fc_1",
+                "delta": chunk,
+            }
+        )
+    if complete:
+        events.append({"type": "response.completed", "response": final})
+    data = "".join(
+        "data: " + json.dumps(event | {"sequence_number": i}) + "\n\n"
+        for i, event in enumerate(events)
+    )
+    return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=data)
+
+
+async def test_stream_message(api):
+    run, replies, requests, calls = api
+    replies.append(stream("message", '{"text":"Первая', " строка\\n", 'Вторая"}'))
+    chunks = []
+    answer = await run("Что умеешь?", preview=chunks.append)
+    assert answer == Message(text="Первая строка\nВторая")
+    assert chunks[0] == "Первая" and chunks[-1] == answer.text
+    assert len(requests) == len(calls) == 1
+    assert requests[0]["stream"] and requests[0]["store"] is False
+    assert calls[0][2]["input_tokens"] == 10 and calls[0][2]["output_tokens"] == 5
+
+
+async def test_stream_new_post_but_not_unchecked_edits(api):
+    run, replies, _, calls = api
+    replies.extend(
+        [
+            stream("draft", '{"blocks":["Первый', ' абзац","Второй"],"text":"Пояснение"}'),
+            stream("draft", '{"blocks":[2,"Новое', ' окончание"]}'),
+        ]
+    )
+    chunks = []
+    draft = await run("Напиши пост", preview=chunks.append)
+    assert chunks[0] == "Первый" and chunks[-1] == "Первый абзац\nВторой"
+    chunks.clear()
+    edit = await run("Измени", preview=chunks.append, document=draft.document)
+    assert edit.document["content"][0] == paragraph("Второй")
+    assert not chunks and len(calls) == 2
+
+
+async def test_stream_tool_arguments_stay_private(api):
+    run, replies, _, calls = api
+    replies.extend(
+        [
+            stream("posts", '{"action":"recent"}'),
+            stream("message", '{"text":"Пока пусто."}'),
+        ]
+    )
+    chunks = []
+    await run("Что в архиве?", preview=chunks.append, archive=AsyncMock(return_value={"posts": []}))
+    assert set(chunks) == {"Пока пусто."}
+    assert len(calls) == 2
+
+
+async def test_stream_cut_after_valid_json_is_not_retried(api):
+    run, replies, requests, calls = api
+    replies.append(stream("message", '{"text":"Начало"}', complete=False))
+    with pytest.raises(ValueError, match="прервался"):
+        await run("Вопрос", preview=lambda _: None)
+    assert len(requests) == len(calls) == 1
 
 
 @pytest.mark.parametrize("blocks", [[], ["   "]])
@@ -442,7 +522,9 @@ async def test_article_only_requires_reading_the_page(api, monkeypatch):
             response(tool("message", text="Итог " + url)),
         ]
     )
-    result = await run("Перескажи только эту статью", urls=[url])
+    chunks = []
+    result = await run("Перескажи только эту статью", urls=[url], preview=chunks.append)
+    assert not chunks
     assert result == Message(text="Итог " + url)
     assert len(requests) == 3
     assert "posts" not in [t["name"] for t in requests[0]["tools"]]

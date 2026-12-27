@@ -65,8 +65,13 @@ async def test_limit_exceptions(db, monkeypatch):
     monkeypatch.setattr(settings, "limit", 1)
     await receive(bot, event(10, "Вопрос"))
     assert bot.send_message.call_args.args[1] == LIMIT
+    bot.send_message.reset_mock()
     await receive(bot, event(20, "Вопрос"))
-    assert "принято" in bot.send_message.call_args.args[1]
+    bot.send_message.assert_not_awaited()
+    async with db.connect() as c:
+        assert await one(
+            c, "SELECT j.id FROM jobs j JOIN dialogs d ON d.id=j.dialog WHERE owner=20"
+        )
     await receive(bot, event(10, button=f"stop:{r['id']}"))
     async with db.connect() as c:
         assert (await one(c, "SELECT state FROM releases"))["state"] == "cancelled"

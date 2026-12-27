@@ -1,6 +1,9 @@
+import asyncio
 from itertools import count
 from unittest.mock import AsyncMock
 
+import pytest
+from aiogram.exceptions import AiogramError
 from aiogram.types import Update
 from fastapi.testclient import TestClient
 
@@ -121,6 +124,82 @@ async def test_jobs(db, monkeypatch):
     assert mock.await_args_list[2].kwargs["history"] == [("Начало", "А")]
     assert mock.await_args_list[2].kwargs["document"] == paragraph("А")
     assert bot.edit_message_text.call_args.args[0] == "Б"
+
+
+@pytest.mark.parametrize("unsupported", [False, True])
+async def test_progress_until_final_answer(db, monkeypatch, unsupported):
+    from src import agent
+    from src.jobs import process
+
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    bot.reset_mock()
+    await receive(bot, event(1, "Что умеешь?", 7))
+    bot.send_message.assert_not_awaited()
+    async with db.connect() as c:
+        job = await one(c, "SELECT id FROM jobs")
+
+    typing, draft = asyncio.Event(), asyncio.Event()
+
+    async def show(*args, **kwargs):
+        draft.set()
+        if unsupported:
+            raise AiogramError()
+
+    async def generate(prompt, preview, **kwargs):
+        await asyncio.wait_for(typing.wait(), 2)
+        preview("Я помогаю")
+        await asyncio.wait_for(draft.wait(), 2)
+        bot.send_message.assert_not_awaited()
+        if not unsupported:
+            draft.clear()
+            preview("Я помогаю писать")
+            preview("Я помогаю писать посты")
+            await asyncio.wait_for(draft.wait(), 2)
+        return agent.Message(text="Я помогаю писать посты.")
+
+    bot.send_chat_action.side_effect = lambda *a, **kw: typing.set()
+    bot.send_message_draft.side_effect = show
+    monkeypatch.setattr(agent, "generate", generate)
+    await process(bot, job["id"])
+    bot.send_chat_action.assert_awaited_once_with(
+        1, "typing", message_thread_id=7, request_timeout=2
+    )
+    drafts = bot.send_message_draft.await_args_list
+    assert [call.kwargs["text"] for call in drafts] == (
+        ["Я помогаю"] if unsupported else ["Я помогаю", "Я помогаю писать посты"]
+    )
+    assert all(
+        call.args == (1, job["id"]) and call.kwargs["message_thread_id"] == 7 for call in drafts
+    )
+    bot.send_message.assert_awaited_once_with(1, "Я помогаю писать посты.", message_thread_id=7)
+
+
+async def test_no_late_preview_after_revoke(db, monkeypatch):
+    from src import agent
+    from src.access import revoke
+    from src.jobs import process
+
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    bot.reset_mock()
+    await receive(bot, event(1, "Вопрос"))
+    async with db.connect() as c:
+        job = await one(c, "SELECT id FROM jobs")
+
+    async def generate(prompt, preview, **kwargs):
+        async with db.begin() as c:
+            await revoke(c, 1)
+        preview("Приватный фрагмент")
+        await asyncio.sleep(0.1)
+        return agent.Message(text="Приватный ответ")
+
+    monkeypatch.setattr(agent, "generate", generate)
+    await process(bot, job["id"])
+    bot.send_message_draft.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
 
 
 async def test_manual(db, monkeypatch):
