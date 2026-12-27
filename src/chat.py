@@ -12,6 +12,12 @@ from .queue import enqueue
 
 
 async def receive(bot, update):
+    post = update.channel_post or update.edited_channel_post
+    if post:
+        from .archive import channel_post
+
+        await channel_post(bot, post, update.update_id)
+        return
     callback = update.callback_query
     message = callback.message if callback else update.message
     sender = callback.from_user if callback else getattr(message, "from_user", None)
