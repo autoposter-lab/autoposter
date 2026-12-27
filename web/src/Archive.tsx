@@ -3,9 +3,17 @@ import { Button } from '@telegram-apps/telegram-ui'
 
 import { api } from './api'
 
-type Props = { bound: boolean, refresh: () => Promise<unknown> }
+export type ArchiveState = {
+  count: number
+  importing: boolean
+  saved: number | null
+  skipped: number
+  error: string | null
+}
 
-export function Archive({ bound, refresh }: Props) {
+type Props = { state: ArchiveState, bound: boolean, refresh: () => Promise<unknown> }
+
+export function Archive({ state, bound, refresh }: Props) {
   const inspect = useMutation({
     mutationFn: (file: File) => api<{ name: string }>('/archive/inspect', 'POST', file),
   })
@@ -16,10 +24,24 @@ export function Archive({ bound, refresh }: Props) {
       await refresh()
     },
   })
-  const error = inspect.error ?? upload.error
+  const clear = useMutation({
+    mutationFn: () => api('/archive', 'DELETE'),
+    onSuccess: async () => {
+      inspect.reset()
+      upload.reset()
+      await refresh()
+    },
+  })
+  const error = inspect.error ?? upload.error ?? clear.error ?? state.error
 
   return <section>
     <h2>Архив канала</h2>
+    <p>Постов в архиве · {state.count}</p>
+    {state.importing ? <p role="status">Загружаем посты…</p> :
+      state.saved != null && <p role="status">
+        {state.saved ? 'Сохранено постов · ' + state.saved : 'В файле нет подходящих публикаций'}
+        <br />Пропущено записей · {state.skipped}
+      </p>}
     <details open={Boolean(error)}>
       <summary>Где взять result.json?</summary>
       <ol>
@@ -29,7 +51,7 @@ export function Archive({ bound, refresh }: Props) {
         <li>Откройте папку с выгрузкой и загрузите сюда только result.json. История всего аккаунта не нужна.</li>
       </ol>
     </details>
-    {inspect.data && inspect.variables ? <>
+    {state.importing ? null : inspect.data && inspect.variables ? <>
       <strong>Канал «{inspect.data.name}»</strong>
       {!bound && <p>Если в файле есть публикации, этот канал закрепится за вами.
         Сменить его можно только после удаления всех данных через /reset.</p>}
@@ -46,6 +68,11 @@ export function Archive({ bound, refresh }: Props) {
         event.target.value = ''
       }} />}
     {inspect.isPending && <p>Проверяем файл…</p>}
-    {error && <p role="alert">{error.message}</p>}
+    {error && <p role="alert">{typeof error === 'string' ? error : error.message}</p>}
+    {(state.count > 0 || state.importing) && <div>
+      <button className="danger" disabled={clear.isPending || upload.isPending} onClick={() => {
+        if (window.confirm('Удалить архив и данные для поиска? Канал, посты в Telegram и черновики сохранятся.')) clear.mutate()
+      }}>Удалить архив</button>
+    </div>}
   </section>
 }

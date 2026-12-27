@@ -183,3 +183,22 @@ it('показывает название канала и позволяет о�
   expect(screen.getByText('Где взять result.json?').closest('details')?.open).toBe(true)
   expect(server.mock.calls[2][1].body).toBe(file)
 })
+
+it('показывает итог импорта и удаляет архив после подтверждения', async () => {
+  const channel = { name: 'Базы данных', count: 0, saved: null }
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(channel))
+    .mockResolvedValueOnce(Response.json(channel)).mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ ...channel, count: 20, saved: 20, skipped: 3 }))
+    .mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json(channel))
+  vi.stubGlobal('confirm', vi.fn(() => true))
+  render(<App />)
+  fireEvent.click(screen.getByText('Мой канал'))
+  const file = new File(['{}'], 'result.json')
+  fireEvent.change(await screen.findByLabelText('Выберите result.json'), { target: { files: [file] } })
+  fireEvent.click(await screen.findByText('Обновить архив'))
+  await screen.findByText(/Сохранено постов · 20/)
+  expect(server.mock.calls[3][1].body).toBe(file)
+  fireEvent.click(screen.getByText('Удалить архив'))
+  await screen.findByText('Постов в архиве · 0')
+  expect(server.mock.calls[5][1].method).toBe('DELETE')
+})
