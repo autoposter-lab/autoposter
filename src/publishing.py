@@ -83,3 +83,12 @@ async def handle(c, bot, d, message, action):
     else:
         return False
     return True
+
+
+async def preview(c, bot, d):
+    from .rich import render
+
+    content = await render(c, d)
+    await bot.send_rich_message(
+        chat_id=d["owner"], message_thread_id=d["thread"] or None, rich_message=content
+    )
