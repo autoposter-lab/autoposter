@@ -213,3 +213,63 @@ async def test_failure_does_not_repeat(db, bot, dialog, failure):
                 row["state"] == "unknown"
                 and "Проверьте канал" in bot.send_message.await_args.args[1]
             )
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from datetime import UTC, datetime
+
+    current = [datetime(2030, 1, 1, 15, 0, tzinfo=UTC)]
+    monkeypatch.setattr(pub, "now", lambda: current[0])
+    monkeypatch.setattr(pub.settings, "timezone", "Europe/Moscow")
+    return current
+
+
+async def enter(c, bot, dialog, text):
+    await pub.handle(
+        c, bot, await load(c, dialog), SimpleNamespace(chat_shared=None, text=text), ""
+    )
+    return await load(c, dialog)
+
+
+@pytest.mark.parametrize("manual", [True, False])
+async def test_last_selected_time_only(db, bot, dialog, manual, clock):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog, manual)
+        await press(c, bot, dialog, f"plan:{d['preview']}")
+        for value in ("завтра", "31.02.2030 18:30", "01.01.2030 18:00"):
+            with pytest.raises(ValueError, match="Europe/Moscow"):
+                await enter(c, bot, dialog, value)
+        first = await enter(c, bot, dialog, "01.01.2030 18:30")
+        assert "18:30" in bot.send_message.await_args.args[1]
+        await press(c, bot, dialog, f"change:{first['preview']}")
+        last = await enter(c, bot, dialog, "01.01.2030 19:45")
+        with pytest.raises(ValueError, match="устарел"):
+            await press(c, bot, dialog, f"schedule:{first['preview']}")
+        assert not await one(c, "SELECT id FROM releases")
+        await press(c, bot, dialog, f"schedule:{last['preview']}")
+        assert (await one(c, "SELECT due FROM releases"))["due"] == clock[0].replace(
+            hour=16, minute=45
+        )
+
+
+async def test_exit_time_and_expired_confirmation(db, bot, dialog, clock):
+    async with db.begin() as c:
+        await prepare(c, bot, dialog)
+        for action in ("/cancel", "abort", "return", "expired"):
+            d = await load(c, dialog)
+            await press(c, bot, dialog, f"plan:{d['preview']}")
+            d = await load(c, dialog)
+            if action == "/cancel":
+                await press(c, bot, dialog, action)
+            elif action == "abort":
+                await press(c, bot, dialog, f"abort:{d['preview']}")
+            else:
+                d = await enter(c, bot, dialog, "01.01.2030 18:01")
+                if action == "return":
+                    await press(c, bot, dialog, f"return:{d['preview']}")
+                else:
+                    clock[0] = clock[0].replace(minute=1)
+                    await press(c, bot, dialog, f"schedule:{d['preview']}")
+                    assert (await load(c, dialog))["waiting"] == "date"
+            assert not await one(c, "SELECT id FROM releases")

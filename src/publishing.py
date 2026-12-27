@@ -2,12 +2,15 @@
 
 import logging
 import secrets
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from aiogram import exceptions, types
 from aiogram.exceptions import TelegramAPIError
 from sqlalchemy.exc import SQLAlchemyError
 
 from .cards import card
+from .config import settings
 from .db import engine, one, run
 from .queue import enqueue
 from .rich import render
@@ -107,7 +110,43 @@ async def active(c, owner):
     return user
 
 
-async def preview(c, bot, d):
+CHAT_FORMAT = "%d.%m.%Y %H:%M"
+ISO_FORMAT = "%Y-%m-%dT%H:%M"
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def local(value):
+    return value.astimezone(ZoneInfo(settings.timezone))
+
+
+def time_prompt():
+    example = local(now() + timedelta(days=1)).strftime(CHAT_FORMAT)
+    return f"Укажите будущую дату и время, например {example}. Часовой пояс {settings.timezone}."
+
+
+def parse_time(value, fmt):
+    try:
+        dt = datetime.strptime(value, fmt).replace(tzinfo=ZoneInfo(settings.timezone))
+        due = dt.astimezone(UTC)
+        if due <= now() or local(due).strftime(fmt) != value:
+            raise ValueError
+        return due
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(time_prompt()) from exc
+
+
+async def ask_time(c, bot, d):
+    token = f"{d['version']}.date.{secrets.token_urlsafe(12)}"
+    await run(c, "UPDATE dialogs SET preview=:t,waiting='date' WHERE id=:id", t=token, id=d["id"])
+    await tell(
+        bot, d, "Когда отправить пост? " + time_prompt(), buttons(token, [("abort", "Отмена")])
+    )
+
+
+async def preview(c, bot, d, due=None):
     content = await render(c, d)
     if await one(
         c, "SELECT id FROM releases WHERE dialog=:id AND state IN ('pending','sending')", id=d["id"]
@@ -118,18 +157,27 @@ async def preview(c, bot, d):
         await request_channel(c, bot, d, resume=True)
         return
     await rights(bot, d["owner"], user["channel"])
-    token = f"{d['version']}.view.{secrets.token_urlsafe(12)}"
-    await tell(bot, d, f"Канал «{user['name']}»")
+    text = f"Канал «{user['name']}»"
+    if due:
+        step = "time"
+        text += f" · {local(due).strftime(CHAT_FORMAT)} · {settings.timezone}"
+        options = [("schedule", "Подтвердить"), ("change", "Изменить время"), ("return", "Назад")]
+    else:
+        step = "view"
+        options = [("now", "Сейчас"), ("plan", "Запланировать"), ("back", "Назад")]
+    token = f"{d['version']}.{step}.{secrets.token_urlsafe(12)}"
+    await tell(bot, d, text)
     await bot.send_rich_message(
         chat_id=d["owner"],
         message_thread_id=d["thread"] or None,
         rich_message=content,
-        reply_markup=buttons(token, [("now", "Сейчас"), ("back", "Назад")]),
+        reply_markup=buttons(token, options),
     )
     await run(
         c,
-        "UPDATE dialogs SET preview=:t,chosen=NULL,waiting=NULL WHERE id=:id",
+        "UPDATE dialogs SET preview=:t,chosen=:due,waiting=NULL WHERE id=:id",
         t=token,
+        due=due,
         id=d["id"],
     )
 
@@ -140,10 +188,13 @@ async def confirm(c, bot, d):
         raise ValueError("Подключите канал заново.")
     await rights(bot, d["owner"], user["channel"])
     await render(c, d)
+    if d["chosen"] and d["chosen"] <= now():
+        await ask_time(c, bot, d)
+        return
     release = await one(
         c,
-        """INSERT INTO releases(dialog,channel,version,document,attachment_id)
-        SELECT id,:channel,version,document,attachment_id FROM dialogs
+        """INSERT INTO releases(dialog,channel,version,document,attachment_id,due)
+        SELECT id,:channel,version,document,attachment_id,chosen FROM dialogs
         WHERE id=:id AND preview=:token AND version=:v
         ON CONFLICT DO NOTHING RETURNING id""",
         id=d["id"],
@@ -156,7 +207,7 @@ async def confirm(c, bot, d):
     await run(
         c, "UPDATE dialogs SET preview=NULL,chosen=NULL,waiting=NULL WHERE id=:id", id=d["id"]
     )
-    await enqueue(c, "release", release["id"])
+    await enqueue(c, "release", release["id"], due=d["chosen"])
     await card(c, bot, d)
 
 
@@ -173,11 +224,26 @@ async def handle(c, bot, d, message, action):
         if token != f"{d['id']}:{d['version']}":
             raise ValueError(STALE)
         await preview(c, bot, d)
-    elif key in {"now", "back"}:
-        if token != d["preview"] or not token.startswith(f"{d['version']}.view."):
+    elif d["waiting"] == "date" and action in {"", "/cancel"}:
+        if action == "/cancel" or (message.text or "").strip().casefold() == "отмена":
+            await preview(c, bot, d)
+        else:
+            await preview(c, bot, d, parse_time((message.text or "").strip(), CHAT_FORMAT))
+    elif key in {"now", "back", "plan", "schedule", "change", "return", "abort"}:
+        if key in {"now", "back", "plan"}:
+            step = "view"
+        elif key == "abort":
+            step = "date"
+        else:
+            step = "time"
+        if token != d["preview"] or not token.startswith(f"{d['version']}.{step}."):
             raise ValueError(STALE)
-        if key == "now":
+        if key in {"now", "schedule"}:
             await confirm(c, bot, d)
+        elif key in {"plan", "change"}:
+            await ask_time(c, bot, d)
+        elif key in {"return", "abort"}:
+            await preview(c, bot, d)
         else:
             await run(c, "UPDATE dialogs SET preview=NULL WHERE id=:id", id=d["id"])
             await card(c, bot, d)
