@@ -16,7 +16,7 @@ async def limited(c, owner):
         AND started >= date_trunc('day',now(),'UTC')""",
         owner=owner,
     )
-    return row["spent"] >= settings.limit
+    return float(row["spent"]) >= settings.limit
 
 
 def meter(owner, kind, item_id, attempt):
@@ -69,7 +69,7 @@ def meter(owner, kind, item_id, attempt):
                     c,
                     """UPDATE expenses SET input_tokens=CASE WHEN owner IS NOT NULL THEN CAST(:i AS bigint) END,
                     output_tokens=CASE WHEN owner IS NOT NULL THEN CAST(:o AS bigint) END,cost=:cost,
-                    duration=CASE WHEN owner IS NOT NULL THEN CAST(:t AS float) END,failed=:failed WHERE id=:id""",
+                    duration=CASE WHEN owner IS NOT NULL THEN CAST(:t AS float) END,failed=CASE WHEN owner IS NOT NULL THEN CAST(:failed AS boolean) END WHERE id=:id""",
                     i=inp,
                     o=out,
                     cost=cost,

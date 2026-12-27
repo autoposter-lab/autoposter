@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     timeout: int = 90
     max_calls: int = 8
     limit: float | None = None
-    prices: dict[str, list[float]] = {}
+    prices: dict[str, tuple[float, float] | tuple[float, float, float]] = {}
     file_limit: int = 10_000_000
     export_limit: int = 30_000_000
     bucket: str = "materials"
