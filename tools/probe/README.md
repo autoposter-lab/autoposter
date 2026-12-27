@@ -31,6 +31,18 @@ uv run --locked python -m tools.probe.rich --live demo_bot --author 42 --thread 
 
 Форматы [sendRichMessage](https://core.telegram.org/bots/api#sendrichmessage) и [editMessageText](https://core.telegram.org/bots/api#editmessagetext) проверены по документации 27.12.2026.
 
+## 0.3. Сверка выгрузки
+
+Добавьте обычный текст и фото без подписи в тот же канал. В Telegram Desktop откройте меню канала, выберите экспорт истории в JSON без медиа. Для реальной сверки замените путь в команде на путь к `result.json`, номер канала и номера постов на значения из ответов бота и событий шага 0.4. Команда работает локально.
+
+```sh
+uv run --locked python -m tools.probe.export tools/probe/example.json --channel -1000000000015 --messages 1 2 3
+```
+
+[Пример](example.json) содержит сокращённые вымышленные записи. Его можно разобрать даже при отсутствии Rich Message в реальной выгрузке. Для каждой записи скрипт печатает названия полей, длину текста и порядок блоков Rich Message. Отметьте в результатах реальные различия, включая отсутствующие посты и поля. Выгрузку храните вне Git.
+
+27.12.2026 проверены [схема экспорта](https://core.telegram.org/import-export#chat), [перевод номера канала в Bot API](https://core.telegram.org/api/bots/ids) и [запись блоков Telegram Desktop 7.5.4](https://github.com/telegramdesktop/tdesktop/blob/v7.5.4/Telegram/SourceFiles/export/output/export_output_json.cpp#L1458-L1475).
+
 ## Ручные прогоны
 
 После проверки укажите здесь дату, платформу, версию клиента Telegram и результат каждого действия. Версию клиента смотрите в его настройках.
@@ -39,3 +51,4 @@ uv run --locked python -m tools.probe.rich --live demo_bot --author 42 --thread 
 | --- | --- | --- |
 | 0.1 | Нет данных | Ожидает проверки в Telegram |
 | 0.2 | Нет данных | Ожидает проверки в Telegram |
+| 0.3 | Нет данных | Ожидает реальной выгрузки |

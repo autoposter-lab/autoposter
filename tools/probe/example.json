@@ -1,0 +1,21 @@
+{
+  "type": "private_channel",
+  "id": 15,
+  "messages": [
+    {"type": "message", "id": 1, "date_unixtime": "1700000000", "text": "Тест"},
+    {"type": "message", "id": 2, "date_unixtime": "1700000100", "photo": "test.jpg", "text": ""},
+    {
+      "type": "message", "id": 3, "date_unixtime": "1700000200",
+      "rich_message": {"blocks": [
+        {"type": "paragraph", "text": {"type": "plain", "text": "Рост"}},
+        {"type": "photo", "photo_id": "11"},
+        {"type": "paragraph", "text": {"type": "concat", "text": [
+          {"type": "plain", "text": "Тест "},
+          {"type": "bold", "text": {"type": "plain", "text": "B"}}
+        ]}},
+        {"type": "photo", "photo_id": "12"},
+        {"type": "file", "document_id": "13"}
+      ]}
+    }
+  ]
+}
