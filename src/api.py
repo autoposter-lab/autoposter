@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from . import cards, files, publishing, rich
+from . import archive, cards, files, publishing, rich
 from .config import settings
 from .db import engine, one, rows
 from .onboarding import DESCRIPTION
@@ -247,3 +247,23 @@ async def calendar(s: Author, token: str):
 @router.post("/calendar/{token}")
 async def choose_time(s: Author, token: str, choice: Choice):
     return await publishing.choose_time(s.c, s.bot, s.owner, token, choice.time)
+
+
+async def export_file(request: Request) -> bytes:
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > settings.export_limit:
+            raise HTTPException(413, "Файл слишком большой.")
+        data.extend(chunk)
+    return bytes(data)
+
+
+@router.post("/archive/inspect")
+async def inspect_archive(s: Author, request: Request):
+    return {"name": archive.inspect(await export_file(request), s.user)}
+
+
+@router.post("/archive")
+async def import_archive(s: Author, request: Request):
+    await archive.start_import(s.c, s.user, await export_file(request))
+    return {}

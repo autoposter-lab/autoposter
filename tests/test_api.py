@@ -197,3 +197,19 @@ async def test_calendar_confirmation(web, db):
     assert (await client.post(url, json={"time": later})).status_code == 422
     async with db.begin() as c:
         assert (await run(c, "SELECT count(*) FROM releases")).scalar_one() == 0
+
+
+async def test_archive_check(web, db, monkeypatch):
+    client, _, _ = web
+    url = "/api/archive/inspect"
+    data = {"name": "История", "type": "public_channel", "id": 123, "messages": []}
+    assert (await client.post(url, json=data)).json() == {"name": "История"}
+    assert (await client.post(url, content=b"{")).status_code == 422
+    assert "всего аккаунта" in (await client.post(url, json={"chats": []})).json()["detail"]
+    assert (await client.post("/api/archive", json=data)).status_code == 200
+    assert (await client.get("/api/channel")).json()["name"] is None
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET channel=-1000000000321,name='Заметки' WHERE id=1")
+    assert "Заметки" in (await client.post(url, json=data)).json()["detail"]
+    monkeypatch.setattr(settings, "export_limit", 5)
+    assert (await client.post("/api/archive", json=data)).status_code == 413
