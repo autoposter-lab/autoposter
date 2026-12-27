@@ -1,3 +1,6 @@
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from .api import router
 from secrets import compare_digest
 
 from aiogram import Bot
@@ -10,6 +13,8 @@ from .db import engine, run
 
 app = FastAPI()
 bot = Bot(settings.token) if settings.token else None
+app.state.bot = bot
+app.include_router(router)
 
 
 @app.get("/health")
@@ -34,3 +39,14 @@ async def telegram(request: Request):
         raise HTTPException(400) from None
     await receive(bot, update)
     return {"ok": True}
+
+
+@app.get("/privacy")
+async def privacy():
+    from .onboarding import DESCRIPTION
+
+    return {"processing": DESCRIPTION, "retention": settings.retention, "contact": settings.contact}
+
+
+if Path("web/dist").is_dir():
+    app.mount("/", StaticFiles(directory="web/dist", html=True))
