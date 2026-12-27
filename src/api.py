@@ -233,3 +233,17 @@ async def preview(s: Author, post_id: int):
         raise HTTPException(409, "Пост изменился. Откройте его заново.")
     await publishing.preview(s.c, s.bot, d)
     return {"dialog_url": cards.dialog_url(d)}
+
+
+class Choice(BaseModel):
+    time: str
+
+
+@router.get("/calendar/{token}")
+async def calendar(s: Author, token: str):
+    return await publishing.calendar(s.c, s.owner, token)
+
+
+@router.post("/calendar/{token}")
+async def choose_time(s: Author, token: str, choice: Choice):
+    return await publishing.choose_time(s.c, s.bot, s.owner, token, choice.time)

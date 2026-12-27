@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import json
+from datetime import timedelta
 from time import time
 from unittest.mock import AsyncMock
 from urllib.parse import urlencode
@@ -10,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from src import publishing
 from src.api import router
 from src.cards import paragraph, save
 from src.config import settings
@@ -175,3 +177,23 @@ async def test_filters_cancel_and_republish(web, db, monkeypatch):
     assert (await client.put(url, json=edit)).status_code == 200
     assert (await client.post(url + "/preview")).status_code == 409
     assert (await client.get("/api/posts")).json()[0]["title"] == "Исправление"
+
+
+async def test_calendar_confirmation(web, db):
+    client, bot, _ = web
+    bot.get_chat_member.return_value.status = "creator"
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET channel=-100123,name='Архив',connected=now() WHERE id=1")
+        await run(c, "UPDATE dialogs SET waiting='date',preview='1.date.example'")
+    url = "/api/calendar/1.date.example"
+    assert (await client.get(url, headers={"Authorization": signed(2)})).status_code == 422
+    calendar = (await client.get(url)).json()
+    assert calendar["title"] == "Первый пост"
+    assert (await client.post(url, json={"time": calendar["now"]})).status_code == 422
+    later = publishing.local(publishing.now() + timedelta(days=1)).strftime(publishing.ISO_FORMAT)
+    response = await client.post(url, json={"time": later})
+    assert response.json()["dialog_url"] == "https://t.me/test_bot/77"
+    assert bot.send_rich_message.await_args.kwargs["message_thread_id"] == 77
+    assert (await client.post(url, json={"time": later})).status_code == 422
+    async with db.begin() as c:
+        assert (await run(c, "SELECT count(*) FROM releases")).scalar_one() == 0
