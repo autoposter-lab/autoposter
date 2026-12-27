@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { AppRoot, Spinner } from '@telegram-apps/telegram-ui'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Radio } from 'lucide-react'
 import { api, loginHint, type Post } from './api'
 import { Posts } from './Posts'
 import { Channel } from './Channel'
@@ -22,10 +22,11 @@ function Draft({ id, back }: { id: number, back: () => void }) {
 function Home({ open }: { open: (id: number | 'new') => void }) {
   const [channel, select] = useState(false)
   return <>
-    <nav>
-      <button aria-pressed={!channel} onClick={() => select(false)}>Мои посты</button>
-      <button aria-pressed={channel} onClick={() => select(true)}>Мой канал</button>
-    </nav>
+    {channel ? <button onClick={() => select(false)}><ArrowLeft />Мои посты</button> :
+      <header>
+        <h1>Мои посты</h1>
+        <button onClick={() => select(true)}><Radio />Мой канал</button>
+      </header>}
     {channel ? <Channel /> : <Posts open={open} />}
   </>
 }

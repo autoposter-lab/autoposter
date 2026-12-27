@@ -61,12 +61,15 @@ export function Archive({ state, bound, refresh }: Props) {
         </Button>
         <button disabled={upload.isPending} onClick={() => { inspect.reset(); upload.reset() }}>Отмена</button>
       </header>
-    </> : <input type="file" accept=".json,application/json" aria-label="Выберите result.json"
+    </> : <label className="upload">
+      Выбрать result.json
+      <input type="file" accept=".json,application/json" aria-label="Выберите result.json"
       disabled={inspect.isPending || upload.isPending} onChange={event => {
         const file = event.target.files?.[0]
         if (file) inspect.mutate(file)
         event.target.value = ''
-      }} />}
+      }} />
+    </label>}
     {inspect.isPending && <p>Проверяем файл…</p>}
     {error && <p role="alert">{typeof error === 'string' ? error : error.message}</p>}
     {(state.count > 0 || state.importing) && <div>

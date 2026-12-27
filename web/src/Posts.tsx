@@ -29,10 +29,8 @@ export function Posts({ open }: { open: (id: number | 'new') => void }) {
   })
 
   return <>
-    <header>
-      <h1>Мои посты</h1>
-      <Button before={<Plus size={18} />} onClick={() => open('new')}>Создать пост</Button>
-    </header>
+    <Button stretched disabled={!posts.data || Boolean(posts.error)}
+      before={<Plus size={18} />} onClick={() => open('new')}>Создать пост</Button>
     <div className="filters">
       {(Object.keys(filters) as PostSummary['status'][]).map(key =>
         <button key={key} aria-pressed={status === key} onClick={() => select(key)}>{filters[key]}</button>)}
