@@ -273,3 +273,54 @@ async def test_exit_time_and_expired_confirmation(db, bot, dialog, clock):
                     await press(c, bot, dialog, f"schedule:{d['preview']}")
                     assert (await load(c, dialog))["waiting"] == "date"
             assert not await one(c, "SELECT id FROM releases")
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "success", "revoke"])
+async def test_scheduled_release(db, bot, dialog, clock, outcome):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog)
+        await press(c, bot, dialog, f"plan:{d['preview']}")
+        d = await enter(c, bot, dialog, "01.01.2030 18:30")
+        await press(c, bot, dialog, f"schedule:{d['preview']}")
+        release = await one(c, "SELECT * FROM releases")
+        rid = release["id"]
+        job = await one(
+            c,
+            """SELECT scheduled_at,lock FROM procrastinate_jobs
+             WHERE args->>'kind'='release' AND args->>'item_id'=:id""",
+            id=str(rid),
+        )
+        assert job["scheduled_at"] == release["due"] and job["lock"] is None
+        with pytest.raises(ValueError, match="отмените"):
+            await save(c, d, 1, paragraph("Поздний ответ"))
+
+    bot.send_rich_message.reset_mock()
+    await pub.deliver(bot, rid)
+    bot.send_rich_message.assert_not_awaited()
+    if outcome == "cancel":
+        async with db.begin() as c:
+            with pytest.raises(ValueError, match="не найдена"):
+                await pub.cancel(c, bot, 43, rid)
+            await press(c, bot, dialog, f"stop:{rid}")
+    elif outcome == "revoke":
+        bot.get_chat_member.return_value.can_post_messages = False
+    else:
+        bot.send_rich_message.return_value = types.Message.model_validate(
+            {
+                "message_id": 77,
+                "date": int(clock[0].timestamp()) + 3600,
+                "text": "Тест",
+                "chat": {"id": -1000000000015, "type": "channel", "title": "Новости"},
+            }
+        )
+
+    clock[0] = clock[0].replace(hour=16)
+    await pub.deliver(bot, rid)
+    if outcome == "success":
+        bot.send_rich_message.assert_awaited_once()
+        async with db.begin() as c:
+            assert (await one(c, "SELECT body FROM posts WHERE owner=42 AND message_id=77"))[
+                "body"
+            ] == "Тест"
+    else:
+        bot.send_rich_message.assert_not_awaited()

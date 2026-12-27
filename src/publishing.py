@@ -211,6 +211,27 @@ async def confirm(c, bot, d):
     await card(c, bot, d)
 
 
+async def cancel(c, bot, owner, release_id: int):
+    d = await one(
+        c,
+        """SELECT d.* FROM dialogs d JOIN releases r ON r.dialog=d.id
+        WHERE r.id=:id AND d.owner=:owner AND r.due IS NOT NULL FOR UPDATE OF d""",
+        id=release_id,
+        owner=owner,
+    )
+    if not d:
+        raise ValueError("Запланированная публикация не найдена.")
+    if not await one(
+        c,
+        """UPDATE releases SET state='cancelled'
+        WHERE id=:id AND state='pending' RETURNING id""",
+        id=release_id,
+    ):
+        raise ValueError("Отправка уже началась или публикация больше не запланирована.")
+    await card(c, bot, d)
+    await tell(bot, d, "Публикация отменена. Пост сохранён.")
+
+
 async def handle(c, bot, d, message, action):
     """Вызывается после блокировки автора и диалога в текущей транзакции."""
     key, _, token = action.partition(":")
@@ -220,6 +241,8 @@ async def handle(c, bot, d, message, action):
         await connect(c, bot, d, message.chat_shared)
         if d["return_version"] == d["version"]:
             await preview(c, bot, d)
+    elif key == "stop" and token.isdecimal() and 0 < int(token) < 2**63:
+        await cancel(c, bot, d["owner"], int(token))
     elif key == "publish":
         if token != f"{d['id']}:{d['version']}":
             raise ValueError(STALE)
@@ -318,6 +341,8 @@ async def deliver(bot, release_id: int):
     async with engine.begin() as c:
         user, release = await locked_release(c, release_id)
         if not release or release["state"] not in {"pending", "sending"}:
+            return
+        if release["due"] and release["due"] > now():
             return
         if release["state"] == "sending":
             # Обработчик был остановлен после фиксации начала вызова. Повторять его нельзя.
