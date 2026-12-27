@@ -315,3 +315,37 @@ async def test_archive_tool_uses_author_context_and_warns(api):
     archive.assert_awaited_once_with(
         action="search", query="индексы", message_id=0, start=None, end=None
     )
+
+
+@pytest.mark.parametrize("mime", ["image/jpeg", "image/png", "image/webp"])
+@pytest.mark.parametrize("description", ["Время 5 с", "Подпись оси не видна. Что на ней написано?"])
+async def test_image_analysis(api, mime, description):
+    run, replies, requests, calls = api
+    materials = AsyncMock(return_value=([], [("График", mime, b"abc")]))
+    replies.extend(
+        [
+            response(tool("image", number=1)),
+            response(
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": description, "annotations": []}],
+                }
+            ),
+            response(tool("message", text=description)),
+        ]
+    )
+    assert await run("Что видно на графике?", materials=materials) == Message(text=description)
+    assert [kind for _, kind, _ in calls] == ["text", "image", "text"]
+    assert requests[1]["input"][0]["content"][1]["image_url"] == f"data:{mime};base64,YWJj"
+    assert requests[1]["model"] == "vision" and "tools" not in requests[1]
+    assert description in str(requests[2]["input"])
+
+
+async def test_image_failure_never_uses_another_provider(api):
+    run, replies, requests, _ = api
+    materials = AsyncMock(return_value=([], [("График", "image/png", b"abc")]))
+    replies.extend([response(tool("image", number=1)), httpx2.Response(503)])
+    with pytest.raises(ValueError, match="Анализ изображений недоступен"):
+        await run("Опиши график", materials=materials)
+    assert len(requests) == 2
