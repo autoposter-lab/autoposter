@@ -1,11 +1,13 @@
 import json
-from unittest.mock import AsyncMock
 from pathlib import Path
+from unittest.mock import AsyncMock
+
 import pytest
 from aiogram.types import Message, Update
-from src.archive import start_import, inspect, process_import, status, clear, sent
+
+from src.archive import clear, inspect, process_import, sent, start_import, status
 from src.chat import receive
-from src.db import one, run, rows
+from src.db import one, rows, run
 
 CHANNEL = -1000000000015
 
@@ -105,3 +107,33 @@ async def test_archive_events(db, monkeypatch):
         await clear(c, user)
         await sent(c, 1, post(1, "Старая запись", 1700000005))
         assert not await rows(c, "SELECT * FROM posts")
+
+
+async def test_reimport_rich_after_delivery(db):
+    data = sample()
+    original = data["messages"][2]
+    async with db.begin() as c:
+        await author(c)
+        await run(c, "UPDATE users SET channel=:ch,connected=to_timestamp(1600000000)", ch=CHANNEL)
+        user = await one(c, "SELECT * FROM users")
+        message = Message.model_validate(
+            {
+                "message_id": original["id"],
+                "chat": {"type": "channel", "id": CHANNEL},
+                "date": int(original["date_unixtime"]),
+                "rich_message": {
+                    "blocks": [
+                        {"type": "paragraph", "text": "Рост"},
+                        {"type": "paragraph", "text": ["Тест ", {"type": "bold", "text": "B"}]},
+                    ]
+                },
+            }
+        )
+        await sent(c, 1, message)
+        await load(c, user, data)
+        assert (await status(c, 1))["count"] == 1
+        job = await one(c, "SELECT id FROM imports")
+    await process_import(job["id"])
+    async with db.connect() as c:
+        assert (await status(c, 1))["count"] == 3
+        assert (await one(c, "SELECT body FROM posts WHERE message_id=3"))["body"] == "Рост\nТест B"

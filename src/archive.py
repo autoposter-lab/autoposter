@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+
 from .agent import links
 from .config import settings
 from .db import engine, one, rows, run
@@ -248,7 +249,10 @@ async def sent(c, owner, message, event=None):
     p = parse(message.model_dump(mode="json", exclude_none=True))
     if not p:
         return
-    cutoff = max(user["connected"], user["cleared"] or user["connected"])
+    cutoff = max(
+        user["connected"].replace(microsecond=0),
+        user["cleared"] or user["connected"].replace(microsecond=0),
+    )
     if datetime.fromtimestamp(p["date"], UTC) < cutoff and not await one(
         c,
         "SELECT id FROM posts WHERE owner=:o AND channel=:ch AND message_id=:mid",
