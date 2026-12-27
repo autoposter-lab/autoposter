@@ -14,3 +14,39 @@ def test_private(monkeypatch):
             b"private" not in storage().get_object(Bucket=settings.bucket, Key="one")["Body"].read()
         )
         assert len(storage().get_bucket_acl(Bucket=settings.bucket)["Grants"]) == 1
+
+
+async def test_files(db, monkeypatch):
+    from unittest.mock import AsyncMock
+    from io import BytesIO
+    from src.chat import receive
+    from src.files import available, download, validate_files, detect
+    from src.db import one
+    from test_chat import event
+    import pytest
+
+    monkeypatch.setattr(settings, "admins", [1])
+    monkeypatch.setattr(settings, "file_key", Fernet.generate_key().decode())
+    bot = AsyncMock()
+    bot.download.return_value = BytesIO(b"notes")
+    bot.send_message.return_value.message_id = 15
+    with mock_aws():
+        storage().create_bucket(Bucket=settings.bucket)
+        await receive(bot, event(1, "/start"))
+        await receive(
+            bot,
+            event(1, document={"file_id": "x", "file_unique_id": "x", "file_name": "report.md"}),
+        )
+        await receive(bot, event(1, "https://example.org"))
+        bot.edit_message_text.assert_awaited_once()
+        async with db.connect() as c:
+            assert not await one(c, "SELECT id FROM jobs")
+            d = await one(c, "SELECT * FROM dialogs")
+            f = (await available(c, d["id"]))[0]
+            assert (await download(c, 1, f["id"]))[0] == b"notes"
+            with pytest.raises(ValueError):
+                await download(c, 2, f["id"])
+            with pytest.raises(ValueError):
+                await validate_files(c, d["id"] + 1, {"content": []}, f["id"])
+        with pytest.raises(ValueError):
+            detect("fake.pdf", b"not a report")

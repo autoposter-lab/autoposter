@@ -117,13 +117,27 @@ async def route(c, bot, d, message, action):
         await name_topic(c, bot, d, text)
         await card(c, bot, fresh)
         return
+    if message.document or message.photo:
+        from .files import store_file
+
+        await store_file(c, bot, d, message)
     if d["manual"] and text:
         raise ValueError(
             "Я сохранил только первое сообщение. Чтобы добавить продолжение, нажмите „Редактировать“. Если нужна моя помощь, нажмите „Доработать с ИИ“"
         )
-    if not text.strip():
+    from .agent import links
+
+    urls = links(text)
+    for url in urls:
+        await run(
+            c, "INSERT INTO materials(dialog,name,mime) VALUES(:d,:url,'url')", d=d["id"], url=url
+        )
+    if not text.strip() or (urls and text.strip() in urls):
+        if message.document or message.photo or urls:
+            await receipt(c, bot, d)
         return
     await name_topic(c, bot, d, text)
+    await run(c, "UPDATE dialogs SET receipt=NULL WHERE id=:id", id=d["id"])
     job = await one(
         c,
         """INSERT INTO jobs(dialog,prompt,cutoff)
@@ -133,3 +147,14 @@ async def route(c, bot, d, message, action):
     )
     await enqueue(c, "generate", job["id"], dialog=d["id"])
     await bot.send_message(owner, "Задание принято.", message_thread_id=thread)
+
+
+async def receipt(c, bot, d):
+    count = await one(c, "SELECT count(*) n FROM materials WHERE dialog=:id", id=d["id"])
+    text = f"Материалы получены ({count['n']}). Что с ними сделать?"
+    if d["receipt"]:
+        with suppress(TelegramAPIError, TimeoutError):
+            await bot.edit_message_text(text, chat_id=d["owner"], message_id=d["receipt"])
+            return
+    sent = await bot.send_message(d["owner"], text, message_thread_id=d["thread"] or None)
+    await run(c, "UPDATE dialogs SET receipt=:m WHERE id=:id", m=sent.message_id, id=d["id"])
