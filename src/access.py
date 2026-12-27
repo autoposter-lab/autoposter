@@ -11,7 +11,7 @@ from aiogram.types import (
 )
 
 from .config import settings
-from .db import one, run, rows
+from .db import one, rows, run
 
 
 async def participant(c, owner):

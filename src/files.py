@@ -4,9 +4,11 @@ import secrets
 from pathlib import Path
 
 import boto3
+from aiogram.exceptions import AiogramError
 from aiogram.types import BufferedInputFile
 from botocore.config import Config
-from cryptography.fernet import Fernet
+from botocore.exceptions import BotoCoreError, ClientError
+from cryptography.fernet import Fernet, InvalidToken
 from PIL import Image
 
 from .config import settings
@@ -55,6 +57,11 @@ def detect(name, data):
         data.decode("utf-8-sig")
         return "text/plain" if ext == ".txt" else "text/markdown"
     if ext == ".pdf" and data.startswith(b"%PDF-"):
+        import pymupdf
+
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            if not doc.is_pdf or doc.needs_pass:
+                raise ValueError("Нужен PDF без пароля.")
         return "application/pdf"
     if ext in (".png", ".jpg", ".jpeg", ".webp"):
         with Image.open(io.BytesIO(data)) as img:
@@ -78,14 +85,21 @@ async def store_file(c, bot, d, message):
         stream = await bot.download(file)
         data = stream.read(settings.file_limit + 1)
         mime = await asyncio.to_thread(detect, name, data)
-    except Exception:
+    except (
+        AiogramError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        Image.DecompressionBombError,
+        SyntaxError,
+    ):
         raise ValueError(
             f"Не удалось прочитать {name}. Проверьте размер и формат (TXT, MD, PDF, JPEG, PNG, WebP)."
         ) from None
     key = secrets.token_hex(24)
     try:
         await asyncio.to_thread(put, key, data)
-    except Exception:
+    except (BotoCoreError, ClientError, OSError, ValueError):
         raise ValueError(f"Не удалось сохранить {name}. Повторите загрузку.") from None
     await run(
         c,
@@ -125,7 +139,7 @@ async def read_file(f):
         raise ValueError("Файл недоступен. Замените или уберите вложение.")
     try:
         return await asyncio.to_thread(get, f["object_key"])
-    except Exception:
+    except (BotoCoreError, ClientError, OSError, ValueError, InvalidToken):
         raise ValueError(f"Файл {f['name']} недоступен. Замените или уберите вложение.") from None
 
 
@@ -187,6 +201,6 @@ async def materials(owner, dialog_id, cutoff):
                 images.append((f["name"], f["mime"], data))
             else:
                 texts.extend(await asyncio.to_thread(extract, f["name"], f["mime"], data))
-        except Exception:
+        except (OSError, ValueError, RuntimeError):
             texts.append(f"{f['name']}: не удалось прочитать. Попросите файл с текстовым слоем.")
     return texts, images

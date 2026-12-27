@@ -1,7 +1,8 @@
 from cryptography.fernet import Fernet
 from moto import mock_aws
+
 from src.config import settings
-from src.files import storage, put, get
+from src.files import get, put, storage
 
 
 def test_private(monkeypatch):
@@ -17,13 +18,15 @@ def test_private(monkeypatch):
 
 
 async def test_files(db, monkeypatch):
-    from unittest.mock import AsyncMock
     from io import BytesIO
-    from src.chat import receive
-    from src.files import available, download, validate_files, detect
-    from src.db import one
-    from test_chat import event
+    from unittest.mock import AsyncMock
+
     import pytest
+    from test_chat import event
+
+    from src.chat import receive
+    from src.db import one
+    from src.files import available, detect, download, validate_files
 
     monkeypatch.setattr(settings, "admins", [1])
     monkeypatch.setattr(settings, "file_key", Fernet.generate_key().decode())
@@ -55,6 +58,7 @@ async def test_files(db, monkeypatch):
 def test_pdf():
     import pymupdf
     import pytest
+
     from src.files import extract
 
     with pymupdf.open() as pdf:

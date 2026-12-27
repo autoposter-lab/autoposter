@@ -52,11 +52,7 @@ async def process(bot, item_id):
         )
         return
     from .files import materials
-
-    async def lookup(*args, **kwargs):
-        from .search import lookup as search
-
-        return await search(*args, **kwargs)
+    from .search import lookup
 
     paid = meter(owner, "generate", item_id, attempt)
     result = None
@@ -78,7 +74,7 @@ async def process(bot, item_id):
         )
     except ValueError as exc:
         error = str(exc)
-    except Exception:
+    except (RuntimeError, OSError, TimeoutError):
         error = "Не удалось обработать задание. Повторите просьбу."
     async with engine.begin() as c:
         if not await one(

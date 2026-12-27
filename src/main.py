@@ -1,12 +1,12 @@
 from pathlib import Path
-from fastapi.staticfiles import StaticFiles
-from .api import router
 from secrets import compare_digest
 
 from aiogram import Bot
 from aiogram.types import Update
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
 
+from .api import router
 from .chat import receive
 from .config import settings
 from .db import engine, run

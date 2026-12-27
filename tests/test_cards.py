@@ -25,10 +25,11 @@ async def test_stale(db):
 
 
 async def test_published_card(db):
-    from src.db import one, run
-    from src.cards import card, save
-    from src.dialogs import dialog
     from unittest.mock import AsyncMock
+
+    from src.cards import card, save
+    from src.db import one, run
+    from src.dialogs import dialog
 
     bot = AsyncMock()
     bot.send_message.return_value.message_id = 2

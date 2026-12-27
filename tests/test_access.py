@@ -1,8 +1,10 @@
 from unittest.mock import AsyncMock
+
+from test_chat import event
+
 from src.chat import receive
 from src.config import settings
 from src.db import one, run
-from test_chat import event
 
 
 async def access(bot, action):
