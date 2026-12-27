@@ -406,3 +406,36 @@ async def test_moved_image_and_missing_file(db, bot, dialog, monkeypatch):
     assert "недоступен" in bot.send_message.await_args.args[1]
     async with db.begin() as c:
         assert (await load(c, dialog))["document"] == moved
+
+
+async def test_selected_pdf_only(db, bot, dialog, monkeypatch):
+    monkeypatch.setattr("src.files.get", lambda key: key.encode())
+    async with db.begin() as c:
+        doc = await illustrated(c, dialog)
+        private = await material(c, dialog, "private.pdf", "application/pdf")
+        public = await material(c, dialog, "public.pdf", "application/pdf")
+        d = await save(c, await load(c, dialog), 0, doc, private)
+        d = await save(c, d, 1, doc, public)
+        await select(c, bot, dialog)
+        await pub.preview(c, bot, d)
+        token = (await load(c, dialog))["preview"]
+        await press(c, bot, dialog, f"now:{token}")
+        release = await one(c, "SELECT * FROM releases")
+
+    bot.send_rich_message.return_value = types.Message.model_validate(
+        {
+            "message_id": 77,
+            "date": int(pub.now().timestamp()) + 1,
+            "text": "Тест",
+            "chat": {"id": -1000000000015, "type": "channel", "title": "Новости"},
+        }
+    )
+    await pub.deliver(bot, release["id"])
+    view, sent = bot.send_rich_message.await_args_list
+    assert "reply_markup" not in sent.kwargs
+    for call in (view, sent):
+        blocks = call.kwargs["rich_message"].blocks
+        assert [b.type for b in blocks] == ["paragraph", "photo", "paragraph", "photo", "document"]
+        assert [b.photo.media.filename for b in (blocks[1], blocks[3])] == ["A.jpg", "B.jpg"]
+        assert blocks[-1].document.media.filename == "public.pdf"
+        assert blocks[-1].document.media.data == b"public.pdf"

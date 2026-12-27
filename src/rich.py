@@ -145,5 +145,6 @@ async def render(c, d) -> InputRichMessage:
         else:
             blocks.append(block(node))
     if d["attachment_id"] is not None:
-        raise ValueError("Проверьте доступность выбранного документа.")
+        file = await attachment(c, d["id"], d["attachment_id"], image=False)
+        blocks.append({"type": "document", "document": {"type": "document", "media": file}})
     return InputRichMessage.model_validate({"blocks": blocks})

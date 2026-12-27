@@ -66,3 +66,23 @@ async def test_nesting_includes_marks():
 def test_bad_structure(node):
     with pytest.raises(ValueError):
         validate({"type": "doc", "content": [node]})
+
+
+async def test_document_uses_one_of_fifty_slots(monkeypatch):
+    from aiogram.types import BufferedInputFile
+
+    attachment = AsyncMock(return_value=BufferedInputFile(b"test", filename="test"))
+    monkeypatch.setattr("src.rich.attachment", attachment)
+    doc = paragraph("Тест")
+    doc["content"].extend(
+        {"type": "attachmentImage", "attrs": {"attachmentId": i}} for i in range(1, 50)
+    )
+    d = draft(doc)
+    d["attachment_id"] = 60
+    result = await render(None, d)
+    assert result.blocks and len(result.blocks) == 51 and result.blocks[-1].type == "document"
+    doc["content"].append({"type": "attachmentImage", "attrs": {"attachmentId": 50}})
+    with pytest.raises(ValueError, match="50 вложений"):
+        await render(None, d)
+    assert len(d["document"]["content"]) == 51 and d["attachment_id"] == 60
+    assert attachment.await_count == 50
