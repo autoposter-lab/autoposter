@@ -21,6 +21,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
+from .pages import read_page
 from .search import public_topic, search
 
 type Paid = Callable[[str, str], AbstractAsyncContextManager[dict]]
@@ -143,6 +144,14 @@ async def generate(
                 ],
                 retries=1,
             )
+            allowed = list(dict.fromkeys(urls + sources))
+            if allowed:
+
+                @agent.tool_plain
+                async def page(url: str) -> str:
+                    """Прочитай страницу по одной точной ссылке из links."""
+                    return await read_page(url, allowed)
+
             original = document["content"] if document else []
 
             @agent.output_validator
@@ -155,7 +164,7 @@ async def generate(
                 {
                     "history": history,
                     "documents": texts,
-                    "links": urls + sources,
+                    "links": allowed,
                     "current_blocks": dict(enumerate(original, 1)),
                     "task": prompt,
                 },
