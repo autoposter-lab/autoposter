@@ -32,7 +32,7 @@ async def test_paid_interruption(db):
     from unittest.mock import AsyncMock
 
     from src.jobs import process
-    from src.usage import meter
+    from src.usage import Meter
 
     async with db.begin() as c:
         await run(c, "INSERT INTO users(id,started) VALUES(91,true)")
@@ -42,7 +42,7 @@ async def test_paid_interruption(db):
             "INSERT INTO jobs(dialog,prompt,state) VALUES(:d,'тест','working') RETURNING id",
             d=d["id"],
         )
-    paid = meter(91, "generate", j["id"], 0)
+    paid = Meter(91, "generate", j["id"], 0)
     with pytest.raises(TimeoutError):
         async with paid("test", "text"):
             raise TimeoutError

@@ -5,7 +5,7 @@ from .agent import links
 from .config import settings
 from .db import engine, one, rows, run
 from .queue import enqueue
-from .usage import meter
+from .usage import Meter
 
 
 def export(data, user):
@@ -237,7 +237,7 @@ async def process_import(item_id):
 
     error = None
     try:
-        await index(user["id"], meter(user["id"], "import", item_id, attempt))
+        await index(user["id"], Meter(user["id"], "import", item_id, attempt))
     except ValueError:
         error = "Поиск по смыслу неполный."
     async with engine.begin() as c:

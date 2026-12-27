@@ -4,7 +4,7 @@ from . import agent
 from .cards import card, plain, save
 from .config import settings
 from .db import engine, one, rows, run
-from .usage import meter
+from .usage import Meter
 
 
 async def process(bot, item_id):
@@ -54,7 +54,7 @@ async def process(bot, item_id):
     from .files import materials
     from .search import lookup
 
-    paid = meter(owner, "generate", item_id, attempt)
+    paid = Meter(owner, "generate", item_id, attempt)
     result = None
     error = ""
     try:

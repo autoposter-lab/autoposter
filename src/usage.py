@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from time import monotonic
-from typing import Any
 
 from .config import settings
 from .db import engine, one, run
@@ -20,12 +20,20 @@ async def limited(c, owner):
     return float(row["spent"]) >= settings.limit
 
 
-def meter(owner, kind, item_id, attempt):
-    count = 0
+@dataclass
+class Meter:
+    owner: int
+    kind: str
+    item_id: int
+    attempt: int
+    count: int = 0
+
+    def remaining(self):
+        return settings.max_calls - self.count
 
     @asynccontextmanager
-    async def paid(model, operation):
-        nonlocal count
+    async def __call__(self, model, operation):
+        owner = self.owner
         async with engine.begin() as c:
             if not await one(
                 c, "SELECT id FROM users WHERE id=:o AND active AND started FOR UPDATE", o=owner
@@ -33,15 +41,15 @@ def meter(owner, kind, item_id, attempt):
                 raise ValueError("Нет доступа")
             if await limited(c, owner):
                 raise ValueError(LIMIT)
-            if kind == "generate" and count >= settings.max_calls:
+            if self.kind == "generate" and self.remaining() <= 0:
                 raise ValueError("Исчерпано число вызовов для задания.")
             # Отметка должна пережить остановку процесса до первого ответа поставщика.
             sql = """UPDATE jobs SET state='paid' WHERE id=:id AND attempt=:a AND state IN ('working','paid')
                 AND dialog IN (SELECT id FROM dialogs WHERE owner=:o) RETURNING id"""
-            if kind == "import":
+            if self.kind == "import":
                 sql = """UPDATE imports SET state='paid' WHERE id=:id AND owner=:o AND attempt=:a
                     AND state IN ('working','paid') RETURNING id"""
-            if not await one(c, sql, id=item_id, o=owner, a=attempt):
+            if not await one(c, sql, id=self.item_id, o=owner, a=self.attempt):
                 raise ValueError("Задание отменено.")
             row = await one(
                 c,
@@ -50,7 +58,7 @@ def meter(owner, kind, item_id, attempt):
                 m=model,
                 k=operation,
             )
-        count += 1
+        self.count += 1
         start = monotonic()
         usage: dict = {}
         failed = True
@@ -78,7 +86,3 @@ def meter(owner, kind, item_id, attempt):
                     failed=failed,
                     id=row["id"],
                 )
-
-    budget: Any = paid
-    budget.remaining = lambda: settings.max_calls - count
-    return budget

@@ -6,7 +6,7 @@ from test_chat import event
 from src.chat import receive
 from src.config import settings
 from src.db import one, run
-from src.usage import limited, meter
+from src.usage import Meter, limited
 
 
 async def test_usage(db, monkeypatch):
@@ -20,7 +20,7 @@ async def test_usage(db, monkeypatch):
             """INSERT INTO jobs(dialog,prompt,state) VALUES(:d,'Секрет','working') RETURNING id""",
             d=d["id"],
         )
-    paid = meter(10, "generate", job["id"], 0)
+    paid = Meter(10, "generate", job["id"], 0)
     async with paid("test", "text") as usage:
         usage.update(input_tokens=500000, output_tokens=250000)
     async with paid("test", "text"):

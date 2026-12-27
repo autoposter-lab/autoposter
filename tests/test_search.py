@@ -184,7 +184,7 @@ async def test_index_only_on_search_with_budget(db, vectors):
 
 async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeypatch):
     from src import search
-    from src.usage import meter
+    from src.usage import Meter
 
     async with archive.begin() as c:
         job = await one(
@@ -200,7 +200,7 @@ async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeyp
 
     monkeypatch.setattr(search, "embed", revoke_after_response)
     with pytest.raises(ValueError, match="Нет доступа"):
-        await index(1, meter(1, "import", job.id, 1))
+        await index(1, Meter(1, "import", job.id, 1))
     assert len(vectors[1]) == 1
     async with archive.connect() as c:
         assert not await rows(c, "SELECT * FROM vectors")
