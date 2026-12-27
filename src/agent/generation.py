@@ -5,11 +5,11 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Literal
 
 from openai import AsyncOpenAI, OpenAIError
 from openai.types.responses import ResponseInputContentParam
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_ai import Agent, ModelRetry, ToolOutput, UsageLimits
 from pydantic_ai.capabilities import Caching, CompactionThreshold
 from pydantic_ai.exceptions import (
@@ -25,7 +25,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
-from ..cards import plain
+from .editing import Proposal, Text, build_document, document_links
 from .history import History, PostCompaction, blocks
 from .materials import document_tool
 from .metering import record_openai_usage, record_usage
@@ -35,21 +35,12 @@ from .search import NO_WEB, ONLY_ARTICLE, ONLY_FILES, links, search
 type Paid = Callable[[str, str], AbstractAsyncContextManager[dict]]
 type Materials = Callable[[], Awaitable[list[dict]]]
 type Archive = Callable[..., Awaitable[dict]]
-type Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class Message(BaseModel, extra="forbid"):
     """Ответ или вопрос автору без изменения поста."""
 
     text: Text
-
-
-class Proposal(BaseModel):
-    """Текст для читателей по явной просьбе автора. В text только пояснение автору."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-    blocks: list[Text | int] = Field(min_length=1)
-    text: str = ""
 
 
 @dataclass
@@ -65,8 +56,14 @@ INSTRUCTIONS = """
 самостоятельного поста предложи команду /new. Текущая версия в current_blocks
 важнее прошлой переписки. Используй последний current_blocks в этой теме.
 Пустой current_blocks означает, что поста нет. Верни весь пост в новом порядке в списке blocks.
-Для неизменённых блоков верни их целые номера, начиная с 1. Для нового или
-изменённого абзаца верни строку с его текстом. Не меняй остальные блоки.
+Для неизменённых блоков верни их целые номера, начиная с 1. Для нового абзаца верни строку.
+Для правки слов без потери оформления верни {"block": 2, "texts": ["Вводная ", "фраза"]}
+со всеми значениями text блока по порядку, включая вложенные. Сохрани пробелы.
+Для нового оформления верни целый блок Tiptap как в current_blocks. Доступны paragraph,
+heading с attrs.level от 1 до 3, codeBlock без оформления, одноуровневые bulletList
+и orderedList с listItem, начинающимся с paragraph. Внутри абзаца доступны hardBreak
+и text с marks bold, italic, underline, strike, link с attrs.href или отдельный code.
+Не меняй остальные блоки.
 Не вставляй в пост пояснения автору. С просьбой отправить или назначить время
 направь к кнопке «Опубликовать» для предпросмотра и выбора времени.
 Ты не можешь публиковать, менять доступ и управлять отправками.
@@ -99,27 +96,6 @@ read_file по id. Если нужна следующая часть, испол
 """
 
 
-def build_document(blocks: list[Text | int], original: list[dict]) -> dict:
-    content = []
-    used = set()
-    for block in blocks:
-        if isinstance(block, str):
-            content.append({"type": "paragraph", "content": [{"type": "text", "text": block}]})
-            continue
-        if not 1 <= block <= len(original) or block in used:
-            raise ModelRetry("Укажи существующие номера блоков без повторов.")
-        used.add(block)
-        content.append(original[block - 1])
-    images = {
-        i for i, block_data in enumerate(original, 1) if block_data["type"] == "attachmentImage"
-    }
-    if not images <= used:
-        raise ModelRetry("Верни каждый исходный номер иллюстрации ровно один раз.")
-    if len(content) == len(images):
-        raise ModelRetry("Пост должен содержать текст.")
-    return {"type": "doc", "content": content}
-
-
 _message = TypeAdapter(Message)
 _proposal = TypeAdapter(Proposal)
 
@@ -135,7 +111,7 @@ def preview_text(response: ModelResponse, *, new_post: bool) -> str:
             return _message.validate_json(args, experimental_allow_partial="trailing-strings").text
         if name == "draft" and new_post:
             proposal = _proposal.validate_json(args, experimental_allow_partial="trailing-strings")
-            return "\n".join(b for b in proposal.blocks if isinstance(b, str))
+            return proposal.preview_text()
     return ""
 
 
@@ -339,21 +315,20 @@ async def generate(
                     article_only and allowed and not opened
                 ):
                     raise ModelRetry("Сначала прочитай нужную страницу через page.")
+                updated = (
+                    build_document(output.blocks, original)
+                    if isinstance(output, Proposal)
+                    else None
+                )
                 if opened:
-                    citations = set(links(output.text))
-                    if isinstance(output, Proposal):
-                        for block in output.blocks:
-                            if isinstance(block, str):
-                                citations.update(links(block))
+                    citations = set(links(output.text)) | document_links(updated)
                     if not opened <= citations:
                         raise ModelRetry("Приведи точные ссылки из вызовов page рядом с фактами.")
-                    existing = set(links(plain(document))) if document else set()
+                    existing = document_links(document)
                     if citations - opened - archive_links - existing - set(links("\n".join(texts))):
                         raise ModelRetry(
                             "Скопируй URL из вызова page без изменений, в том числе в посте."
                         )
-                if isinstance(output, Proposal):
-                    build_document(output.blocks, original)
                 return output
 
             task = {

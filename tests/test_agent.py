@@ -626,3 +626,22 @@ async def test_article_only_requires_reading_the_page(api, monkeypatch):
     assert result == Message(text="Итог " + url)
     assert len(requests) == 3
     assert not {"web_search", "posts"} & {t["name"] for t in requests[0]["tools"]}
+
+
+async def test_edit_link_and_add_heading(api):
+    run, replies, _, _ = api
+    paragraph_with_link = paragraph("Старая подпись")
+    mark = {"type": "link", "attrs": {"href": "https://example.org"}}
+    paragraph_with_link["content"][0]["marks"] = [mark]
+    heading = dict(paragraph("Руководство"), type="heading", attrs={"level": 2})
+    replies.append(
+        response(tool("draft", blocks=[heading, {"block": 1, "texts": ["Новая подпись"]}]))
+    )
+    draft = await run(
+        "Добавь заголовок и обнови подпись ссылки",
+        document={"type": "doc", "content": [paragraph_with_link]},
+    )
+    assert draft.document["content"][0] == heading
+    assert draft.document["content"][1]["content"] == [
+        {"type": "text", "text": "Новая подпись", "marks": [mark]}
+    ]
