@@ -135,3 +135,32 @@ it('для повторной публикации запрашивает пре
   await waitFor(() => expect(window.Telegram?.WebApp.openTelegramLink).toHaveBeenCalledWith(example.dialog_url))
   expect(server.mock.calls[2][0]).toBe('/api/posts/8/preview')
 })
+
+it('в календаре использует время бота, учитывает полночь и отклонение после /cancel', async () => {
+  history.replaceState(null, '', '/?calendar=abc')
+  server.mockResolvedValueOnce(Response.json({
+    now: '2026-12-31T23:30', timezone: 'Europe/Moscow', selected: '2026-12-31T23:45',
+    title: 'Индексы', channel: 'Базы данных',
+  })).mockResolvedValueOnce(Response.json({ detail: 'Выбор времени отменён.' }, { status: 409 }))
+  render(<App />)
+  await screen.findByText(/Далее · 31 декабря в 23:45/)
+  expect((screen.getByLabelText('2026-12-30') as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByLabelText('Минуты') as HTMLSelectElement).options[30].disabled).toBe(true)
+  fireEvent.click(screen.getByLabelText('Следующий месяц'))
+  fireEvent.click(screen.getByLabelText('2027-01-03'))
+  fireEvent.change(screen.getByLabelText('Часы'), { target: { value: '01' } })
+  fireEvent.change(screen.getByLabelText('Минуты'), { target: { value: '11' } })
+  expect(screen.getByText(/3 января в 01:11/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Сегодня'))
+  expect(screen.getByText(/31 декабря в 23:31/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Завтра'))
+  expect(screen.getByText(/1 января в 23:31/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Через час'))
+  fireEvent.click(screen.getByText(/1 января в 00:30/))
+  await screen.findByText('Выбор времени отменён.')
+  expect(JSON.parse(server.mock.calls[1][1].body)).toEqual({ time: '2027-01-01T00:30' })
+  expect(window.Telegram?.WebApp.close).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Назад'))
+  expect(window.Telegram?.WebApp.close).toHaveBeenCalledOnce()
+  expect(server).toHaveBeenCalledTimes(2)
+})

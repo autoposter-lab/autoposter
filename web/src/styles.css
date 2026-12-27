@@ -69,3 +69,11 @@ nav button[aria-pressed=true] { color: var(--tg-theme-button-text-color, white);
 .filters button { color: var(--muted); font-size: 14px; border-bottom: 2px solid transparent }
 .filters [aria-pressed=true] { color: var(--accent); border-color: var(--accent) }
 .danger { color: var(--danger) }
+.calendar { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center }
+.calendar span { color: var(--muted); font-size: 13px }
+.calendar button { border-radius: 12px; color: var(--ink) }
+.calendar [aria-pressed=true] { color: var(--tg-theme-button-text-color, white); background: var(--accent) }
+.quick, .time { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-around; gap: 6px; margin-top: 12px }
+.quick { border-block: 1px solid var(--line); font-size: 15px }
+.time { justify-content: center; gap: 10px }
+.time select { padding: 8px; border: 1px solid var(--line); border-radius: 10px; font-size: 21px; background: var(--paper); color: var(--ink) }

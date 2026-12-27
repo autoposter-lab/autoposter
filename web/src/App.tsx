@@ -5,6 +5,7 @@ import { ArrowLeft } from 'lucide-react'
 import { api, loginHint, type Post } from './api'
 import { Posts } from './Posts'
 import { Channel } from './Channel'
+import { Calendar } from './Calendar'
 
 const Editor = lazy(() => import('./Editor'))
 
@@ -36,11 +37,13 @@ export function App() {
       mutations: { retry: false, networkMode: 'always' },
     },
   }))
+  const calendar = new URLSearchParams(location.search).get('calendar')
   const [id, open] = useState<number | 'new'>(() => Number(new URLSearchParams(location.search).get('post')))
   return <AppRoot>
     <QueryClientProvider client={client}>
       <main><Suspense fallback={<Spinner size="m" />}>
         {!window.Telegram?.WebApp.initData ? <p role="alert">{loginHint}</p>
+          : calendar ? <Calendar token={calendar} />
           : id === 'new' ? <Editor back={() => open(0)} />
           : id ? <Draft id={id} back={() => open(0)} /> : <Home open={open} />}
       </Suspense></main>
