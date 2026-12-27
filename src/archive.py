@@ -23,7 +23,16 @@ def export(data, user):
             raw.get("messages"), list
         ):
             raise TypeError
-        number = int(raw["id"])
+        number = raw["id"]
+        if (
+            isinstance(number, str)
+            and number.isascii()
+            and number.isdecimal()
+            and len(number) <= 12
+        ):
+            number = int(number)
+        if type(number) is not int:
+            raise TypeError
         if (
             not 0 < number < 10**12
             or not isinstance(raw.get("name"), str)
@@ -49,7 +58,9 @@ async def start_import(c, user, data):
         raise ValueError("Дождитесь окончания загрузки.")
     posts = [p for m in raw["messages"] if (p := parse(m))]
     skipped = len(raw["messages"]) - len(posts)
-    if posts:
+    if posts and user["channel"] is None:
+        # Привязка действительна только вместе с первой сохранённой публикацией.
+        await merge(c, owner, channel, posts[0])
         await run(
             c,
             "UPDATE users SET channel=:ch,name=:name WHERE id=:o AND channel IS NULL",
@@ -157,7 +168,7 @@ def parse(m):
     else:
         body = read(m.get("text") or m.get("caption"))
     read(m.get("entities") or m.get("caption_entities") or m.get("text_entities"))
-    if not body.strip() and not media:
+    if "\x00" in body or (not body.strip() and not media):
         return None
     return {
         "mid": ident,
@@ -249,10 +260,8 @@ async def sent(c, owner, message, event=None):
     p = parse(message.model_dump(mode="json", exclude_none=True))
     if not p:
         return
-    cutoff = max(
-        user["connected"].replace(microsecond=0),
-        user["cleared"] or user["connected"].replace(microsecond=0),
-    )
+    connected = user["connected"].replace(microsecond=0)
+    cutoff = max(connected, user["cleared"] or connected)
     if datetime.fromtimestamp(p["date"], UTC) < cutoff and not await one(
         c,
         "SELECT id FROM posts WHERE owner=:o AND channel=:ch AND message_id=:mid",
