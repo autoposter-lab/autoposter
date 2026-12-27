@@ -158,9 +158,18 @@ def parse(m):
                 urls.append(v[key])
         if "text" in v:
             return read(v["text"])
-        return "\n".join(
-            read(v[k]) for k in ("blocks", "items", "caption", "rows", "cells") if k in v
-        )
+        # Внутри строки фрагменты с разным оформлением примыкают друг к другу.
+        # Абзацы, пункты списка и ячейки таблицы разделяем переводом строки.
+        parts = []
+        for key in ("blocks", "items", "caption", "rows", "cells"):
+            if key not in v:
+                continue
+            value = v[key]
+            if key != "caption" and isinstance(value, list):
+                parts.extend(map(read, value))
+            else:
+                parts.append(read(value))
+        return "\n".join(parts)
 
     rich = m.get("rich_message")
     if isinstance(rich, dict) and isinstance(rich.get("blocks"), list):

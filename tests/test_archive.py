@@ -137,3 +137,31 @@ async def test_reimport_rich_after_delivery(db):
     async with db.connect() as c:
         assert (await status(c, 1))["count"] == 3
         assert (await one(c, "SELECT body FROM posts WHERE message_id=3"))["body"] == "Рост\nТест B"
+
+
+def test_nested_blocks_and_inline_fragments():
+    from src.archive import parse
+
+    item = parse(
+        {
+            "id": 1,
+            "date": 1700000000,
+            "rich_message": {
+                "blocks": [
+                    {
+                        "items": [
+                            {
+                                "blocks": [
+                                    {"text": ["Post", {"type": "bold", "text": "greSQL"}]},
+                                    {"text": "Redis"},
+                                ]
+                            },
+                            {"blocks": [{"text": "SQLite"}]},
+                        ]
+                    },
+                    {"rows": [{"cells": [{"text": "A"}, {"text": "B"}]}]},
+                ]
+            },
+        }
+    )
+    assert item["body"] == "PostgreSQL\nRedis\nSQLite\nA\nB"
