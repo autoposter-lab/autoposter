@@ -50,3 +50,19 @@ async def test_files(db, monkeypatch):
                 await validate_files(c, d["id"] + 1, {"content": []}, f["id"])
         with pytest.raises(ValueError):
             detect("fake.pdf", b"not a report")
+
+
+def test_pdf():
+    import pymupdf
+    import pytest
+    from src.files import extract
+
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        with pytest.raises(ValueError, match="слоя"):
+            extract("scan.pdf", "application/pdf", pdf.tobytes())
+        pdf.new_page().insert_text((50, 50), "B-tree")
+        assert extract("test.pdf", "application/pdf", pdf.tobytes()) == ["test.pdf, стр. 2: B-tree"]
+    with pytest.raises(RuntimeError):
+        extract("bad.pdf", "application/pdf", b"%PDF-broken")
+    assert extract("file.md", "text/markdown", b"notes") == ["file.md: notes"]
