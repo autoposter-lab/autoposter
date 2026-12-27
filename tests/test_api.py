@@ -1,8 +1,10 @@
+import asyncio
 import hmac
 import json
 from time import time
 from unittest.mock import AsyncMock
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -80,3 +82,34 @@ async def test_limit(web, monkeypatch):
     response = await client.get(f"/api/posts/{post_id}")
     assert response.status_code == 429
     assert response.json()["detail"] == LIMIT
+
+
+async def test_first_save_and_version(web):
+    client, bot, _ = web
+    bot.create_forum_topic.return_value.message_thread_id = 78
+    data = {"request_id": str(uuid4()), "document": paragraph("Авторский текст")}
+    first, retry = await asyncio.gather(*(client.post("/api/posts", json=data) for _ in range(2)))
+    assert first.status_code == retry.status_code == 200
+    assert first.json() == retry.json()
+    bot.create_forum_topic.assert_awaited_once_with(1, "Авторский текст")
+    url = f"/api/posts/{first.json()['id']}"
+    updated = {"version": 1, "document": paragraph("Новое вступление"), "attachment_id": None}
+    assert (await client.put(url, json=updated)).json()["version"] == 2
+    assert (await client.put(url, json=updated)).status_code == 409
+    assert (await client.get(url)).json()["document"] == updated["document"]
+    client.headers["Authorization"] = signed(2)
+    assert (await client.put(url, json=updated)).status_code == 404
+
+
+async def test_empty_and_unconfirmed_topic(web):
+    client, bot, _ = web
+    data = {"request_id": str(uuid4()), "document": paragraph(" ")}
+    assert (await client.post("/api/posts", json=data)).status_code == 422
+    bot.create_forum_topic.assert_not_called()
+    data["document"] = paragraph("Текст")
+    bot.create_forum_topic.side_effect = TimeoutError
+    response = await client.post("/api/posts", json=data)
+    assert response.status_code == 502
+    assert "Текст остался в редакторе" in response.json()["detail"]
+    bot.create_forum_topic.assert_awaited_once()
+    assert len((await client.get("/api/posts")).json()) == 1
