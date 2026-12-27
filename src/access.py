@@ -1,6 +1,8 @@
 import secrets
+from contextlib import suppress
 from time import time
 
+from aiogram.exceptions import AiogramError
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -105,7 +107,7 @@ async def revoke(c, owner):
     await run(
         c,
         """UPDATE dialogs SET waiting=NULL,preview=NULL,chosen=NULL,channel_request=NULL,
-        return_version=NULL WHERE owner=:o""",
+        return_version=NULL,delete_token=NULL WHERE owner=:o""",
         o=owner,
     )
     await run(
@@ -173,7 +175,8 @@ async def reset(c, bot, user, action):
         await bot.send_message(owner, "Удаление отменено.")
         return
     await erase(c, owner)
-    await bot.send_message(owner, "Ваши данные удалены из Autoposter.")
+    with suppress(AiogramError, TimeoutError):
+        await bot.send_message(owner, "Ваши данные удалены из Autoposter.")
 
 
 async def erase(c, owner):

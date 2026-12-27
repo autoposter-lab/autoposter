@@ -22,14 +22,30 @@ async def receive(bot, update):
     callback = update.callback_query
     message = callback.message if callback else update.message
     sender = callback.from_user if callback else getattr(message, "from_user", None)
-    if not message or not sender or message.chat.type != "private" or message.chat.id != sender.id:
+    if (
+        not message
+        or not sender
+        or message.chat.type != "private"
+        or message.chat.id != sender.id
+        or not hasattr(message, "message_thread_id")
+    ):
         return
     owner = sender.id
     action = (callback.data or "") if callback else (message.text or "").split(" ")[0]
     if callback:
         with suppress(TelegramAPIError):
             await bot.answer_callback_query(callback.id)
-    elif not action.startswith("/"):
+    elif action not in (
+        "/start",
+        "/help",
+        "/new",
+        "/cancel",
+        "/post",
+        "/reset",
+        "/users",
+        "/grant_access",
+        "/revoke_access",
+    ):
         action = ""
     async with engine.begin() as c:
         if not await one(
@@ -43,10 +59,9 @@ async def receive(bot, update):
             await bot.send_message(owner, "Нет доступа")
             return
         thread = message.message_thread_id or 0
-        if action == "/reset" or action.startswith(("reset:", "keep:")):
-            await reset(c, bot, user, action)
-            return
-        if not action.startswith("stop:") and await limited(c, owner):
+        if not action.startswith(("stop:", "reset:", "keep:", "/reset")) and await limited(
+            c, owner
+        ):
             await bot.send_message(owner, LIMIT, message_thread_id=thread or None)
             return
         if action.startswith("/") and action != "/cancel":
@@ -57,6 +72,9 @@ async def receive(bot, update):
                 o=owner,
                 t=thread,
             )
+        if action == "/reset" or action.startswith(("reset:", "keep:")):
+            await reset(c, bot, user, action)
+            return
         if (
             message.users_shared
             or action.startswith("access:")
@@ -106,9 +124,7 @@ async def route(c, bot, d, message, action):
         await run(c, "UPDATE dialogs SET waiting=NULL WHERE id=:id", id=d["id"])
         await bot.send_message(owner, "Ввод отменён.", message_thread_id=thread)
         return
-    if action == "keep":
-        return
-    if action.startswith(("delete:", "erase:", "ai:")):
+    if action.startswith(("delete:", "erase:", "keepdraft:", "ai:")):
         await edit_action(c, bot, d, action)
         return
     if action or message.chat_shared or d["waiting"] == "date":

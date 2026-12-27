@@ -1,4 +1,5 @@
 import json
+import secrets
 from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramAPIError
@@ -93,7 +94,7 @@ async def save(c, d, version, document, attachment_id=None, manual=False):
         c,
         """UPDATE dialogs SET document=CAST(:doc AS jsonb),version=version+1,
         attachment_id=:file,manual=:manual,waiting=NULL,preview=NULL,chosen=NULL,
-        return_version=NULL,channel_request=NULL
+        return_version=NULL,channel_request=NULL,delete_token=NULL
         WHERE id=:id AND owner=:owner AND version=:v AND NOT EXISTS
         (SELECT FROM releases WHERE dialog=:id AND state IN ('pending','sending'))
         RETURNING *""",
@@ -118,10 +119,12 @@ async def save(c, d, version, document, attachment_id=None, manual=False):
 async def edit_action(c, bot, d, action):
     key = f"{d['id']}:{d['version']}"
     if action == f"delete:{key}" and d["document"]:
+        token = secrets.token_urlsafe(12)
+        await run(c, "UPDATE dialogs SET delete_token=:token WHERE id=:id", token=token, id=d["id"])
         buttons = [
             [
-                Button(text="Удалить", callback_data=f"erase:{key}"),
-                Button(text="Отмена", callback_data="keep"),
+                Button(text="Удалить", callback_data=f"erase:{token}"),
+                Button(text="Отмена", callback_data=f"keepdraft:{token}"),
             ]
         ]
         await bot.send_message(
@@ -130,10 +133,16 @@ async def edit_action(c, bot, d, action):
             message_thread_id=d["thread"] or None,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
-    elif action == f"erase:{key}" and d["document"]:
+    elif d["delete_token"] and action == f"keepdraft:{d['delete_token']}":
+        await run(c, "UPDATE dialogs SET delete_token=NULL WHERE id=:id", id=d["id"])
+        await bot.send_message(
+            d["owner"], "Черновик сохранён.", message_thread_id=d["thread"] or None
+        )
+    elif d["delete_token"] and action == f"erase:{d['delete_token']}" and d["document"]:
         await card(c, bot, await save(c, d, d["version"], None))
     elif action == f"ai:{key}" and d["manual"]:
         await run(c, "UPDATE dialogs SET manual=false WHERE id=:id", id=d["id"])
+        await card(c, bot, {**d, "manual": False})
         await bot.send_message(
             d["owner"], "Что изменить в посте?", message_thread_id=d["thread"] or None
         )

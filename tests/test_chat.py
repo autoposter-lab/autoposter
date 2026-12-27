@@ -147,3 +147,19 @@ async def test_manual(db, monkeypatch):
     assert "/new" in bot.send_message.call_args.args[1]
     async with db.connect() as c:
         assert (await one(c, "SELECT count(*) n FROM jobs"))["n"] == 2
+
+
+async def test_cancel_delete(db, monkeypatch):
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    for text in ("/start", "/post", "Сохранить"):
+        await receive(bot, event(1, text))
+    async with db.connect() as c:
+        d = await one(c, "SELECT * FROM dialogs")
+    await receive(bot, event(1, button=f"delete:{d['id']}:1"))
+    confirm, keep = bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard[0]
+    await receive(bot, event(1, button=keep.callback_data))
+    await receive(bot, event(1, button=confirm.callback_data))
+    async with db.connect() as c:
+        assert (await one(c, "SELECT * FROM dialogs"))["document"] == d["document"]
