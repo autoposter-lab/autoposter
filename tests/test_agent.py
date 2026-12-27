@@ -507,7 +507,9 @@ async def test_image_analysis(api, mime, description):
         text=description
     )
     assert [kind for _, kind, _ in calls] == ["text", "text"]
-    assert f"data:{mime};base64,YWJj" in str(requests[1]["input"])
+    image_input = requests[1]["input"][-1]
+    assert image_input["role"] == "user"
+    assert f"data:{mime};base64,YWJj" in str(image_input["content"])
     assert requests[1]["model"] == requests[0]["model"]
     assert b"YWJj" not in history.dump()
 

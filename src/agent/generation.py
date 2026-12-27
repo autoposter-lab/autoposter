@@ -7,7 +7,7 @@ from typing import Literal
 
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from pydantic_ai import Agent, BinaryContent, ModelRetry, ToolOutput, UsageLimits
+from pydantic_ai import Agent, BinaryContent, ModelRetry, ToolOutput, ToolReturn, UsageLimits
 from pydantic_ai.capabilities import Caching, CompactionThreshold
 from pydantic_ai.exceptions import (
     AgentRunError,
@@ -253,7 +253,7 @@ async def generate(
             )
 
             @agent.tool_plain(sequential=True)
-            async def image(number: int) -> BinaryContent | str:
+            async def image(number: int) -> ToolReturn | str:
                 """Посмотри изображение по номеру из images."""
                 if not 1 <= number <= len(images):
                     return "Укажи существующий номер из images."
@@ -262,7 +262,10 @@ async def generate(
                     contents = await load_material(file["id"])
                 except ValueError as exc:
                     return str(exc)
-                return BinaryContent(data=contents, media_type=file["mime"])
+                # Luna получает картинку отдельной частью сообщения, а в результате инструмента имя.
+                return ToolReturn(
+                    file["name"], content=[BinaryContent(data=contents, media_type=file["mime"])]
+                )
 
             archive_links: set[str] = set()
             incomplete = False
