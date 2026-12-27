@@ -133,3 +133,45 @@ async def test_concurrent_confirmations(db, dialog, bot, monkeypatch):
         assert release["document"] == d["document"]
         assert release["state"] == "pending"
     enqueue.assert_awaited_once()
+
+
+async def queued(db, bot, dialog, manual=False):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog, manual=manual)
+        await press(c, bot, dialog, f"now:{d['preview']}")
+        return (await one(c, "SELECT id FROM releases"))["id"]
+
+
+@pytest.mark.parametrize("manual", [True, False])
+async def test_delivery_matches_preview_once(db, bot, dialog, manual, monkeypatch):
+    archive = AsyncMock()
+    monkeypatch.setattr(pub, "archive", archive)
+    bot.send_rich_message.return_value = types.Message.model_validate(
+        {
+            "message_id": 77,
+            "date": 1700000000,
+            "chat": {"id": -1000000000015, "type": "channel", "title": "Новости"},
+        }
+    )
+    release = await queued(db, bot, dialog, manual)
+    await pub.deliver(bot, release)
+    await pub.deliver(bot, release)
+    view, sent = bot.send_rich_message.await_args_list
+    assert sent.kwargs == {"chat_id": -1000000000015, "rich_message": view.kwargs["rich_message"]}
+    async with db.begin() as c:
+        row = await one(c, "SELECT * FROM releases")
+        assert row["message_id"] == 77 and row["state"] == "sent" and row["attempt"] == 1
+        assert (await load(c, dialog))["published"] == 1
+    assert "Новости" in bot.send_message.await_args.args[1]
+    archive.assert_awaited_once()
+
+
+async def test_revoked_after_preview(db, bot, dialog):
+    release = await queued(db, bot, dialog)
+    bot.get_chat_member.return_value.can_post_messages = False
+    await pub.deliver(bot, release)
+    bot.get_chat_member.return_value.can_post_messages = True
+    await pub.deliver(bot, release)
+    assert bot.send_rich_message.await_count == 1
+    async with db.begin() as c:
+        assert (await one(c, "SELECT state FROM releases"))["state"] == "failed"

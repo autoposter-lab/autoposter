@@ -6,7 +6,7 @@ from aiogram import types
 from aiogram.exceptions import TelegramAPIError
 
 from .cards import card
-from .db import one, run
+from .db import engine, one, run
 from .queue import enqueue
 from .rich import render
 
@@ -182,3 +182,90 @@ async def handle(c, bot, d, message, action):
     else:
         return False
     return True
+
+
+async def locked_release(c, release_id):
+    # Соблюдаем тот же порядок блокировок, что при подтверждении и отмене.
+    user = await one(
+        c,
+        """SELECT u.* FROM users u JOIN dialogs d ON d.owner=u.id
+        JOIN releases r ON r.dialog=d.id WHERE r.id=:id FOR UPDATE OF u""",
+        id=release_id,
+    )
+    if not user:
+        return None, None
+    release = await one(
+        c,
+        """SELECT r.*,d.owner,d.thread FROM dialogs d JOIN releases r
+        ON r.dialog=d.id WHERE r.id=:id FOR UPDATE OF d,r""",
+        id=release_id,
+    )
+    return user, release
+
+
+async def notify(bot, release, text):
+    async with engine.begin() as c:
+        user, current = await locked_release(c, release["id"])
+        if not current or not user["active"] or not user["started"]:
+            return
+        d = await one(c, "SELECT * FROM dialogs WHERE id=:id", id=release["dialog"])
+        await card(c, bot, d)
+        try:
+            await tell(bot, d, text)
+        except (TelegramAPIError, TimeoutError):
+            return
+
+
+async def archive(release, message):
+    from .archive import sent
+
+    async with engine.begin() as c:
+        user, current = await locked_release(c, release["id"])
+        if current and user["active"] and user["started"]:
+            await sent(c, user["id"], message)
+
+
+async def deliver(bot, release_id: int):
+    async with engine.begin() as c:
+        user, release = await locked_release(c, release_id)
+        if not release or release["state"] != "pending":
+            return
+        if not user["active"] or not user["started"]:
+            await run(c, "UPDATE releases SET state='failed' WHERE id=:id", id=release_id)
+            return
+        try:
+            if not user["connected"] or user["channel"] != release["channel"]:
+                raise ValueError("Проверьте подключение канала.")
+            await rights(bot, user["id"], release["channel"])
+            content = await render(c, {**release, "id": release["dialog"]})
+        except ValueError as exc:
+            await run(c, "UPDATE releases SET state='failed' WHERE id=:id", id=release_id)
+            await tell(bot, release, f"Пост не отправлен. {exc}")
+            return
+
+        # Сначала фиксируем начало необратимого вызова, чтобы повтор задания его не дублировал.
+        await run(
+            c, "UPDATE releases SET state='sending',attempt=attempt+1 WHERE id=:id", id=release_id
+        )
+
+    message = await bot.send_rich_message(chat_id=release["channel"], rich_message=content)
+    async with engine.begin() as c:
+        user, current = await locked_release(c, release_id)
+        if not current:
+            return
+        await run(
+            c,
+            "UPDATE releases SET state='sent',message_id=:m WHERE id=:id",
+            id=release_id,
+            m=message.message_id,
+        )
+        await run(
+            c,
+            "UPDATE dialogs SET published=:version WHERE id=:id",
+            id=release["dialog"],
+            version=release["version"],
+        )
+    url = message.get_url()
+    text = f"Пост опубликован в канале «{user['name']}»."
+    await notify(bot, release, f"{text} {url}" if url else text)
+    await archive(release, message)
