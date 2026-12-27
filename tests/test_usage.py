@@ -1,10 +1,12 @@
 from unittest.mock import AsyncMock
+
 import pytest
-from src.usage import meter, limited
+from test_chat import event
+
+from src.chat import receive
 from src.config import settings
 from src.db import one, run
-from src.chat import receive
-from test_chat import event
+from src.usage import limited, meter
 
 
 async def test_usage(db, monkeypatch):
@@ -42,3 +44,31 @@ async def test_usage(db, monkeypatch):
             c, "UPDATE expenses SET started=date_trunc('day',now(),'UTC')-interval '1 second'"
         )
         assert not await limited(c, 10)
+
+
+async def test_limit_exceptions(db, monkeypatch):
+    from src.usage import LIMIT
+
+    monkeypatch.setattr(settings, "admins", [10, 20])
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 15
+    for i in [10, 20]:
+        await receive(bot, event(i, "/start"))
+    async with db.begin() as c:
+        await run(c, "INSERT INTO expenses(owner,cost) VALUES(10,1)")
+        await run(c, "INSERT INTO dialogs(owner,thread,document) VALUES(10,0,'{}')")
+        r = await one(
+            c,
+            """INSERT INTO releases(dialog,version,channel,document,due)
+            SELECT id,0,-1,'{}',now()+interval '1 hour' FROM dialogs WHERE owner=10 RETURNING id""",
+        )
+    monkeypatch.setattr(settings, "limit", 1)
+    await receive(bot, event(10, "Вопрос"))
+    assert bot.send_message.call_args.args[1] == LIMIT
+    await receive(bot, event(20, "Вопрос"))
+    assert "принято" in bot.send_message.call_args.args[1]
+    await receive(bot, event(10, button=f"stop:{r['id']}"))
+    async with db.connect() as c:
+        assert (await one(c, "SELECT state FROM releases"))["state"] == "cancelled"
+    await receive(bot, event(10, "/reset"))
+    assert "Удалить" in bot.send_message.call_args.args[1]

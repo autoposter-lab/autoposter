@@ -9,6 +9,7 @@ from .db import engine, one, run
 from .dialogs import dialog, name_topic, new_topic
 from .onboarding import greet
 from .queue import enqueue
+from .usage import LIMIT, limited
 
 
 async def receive(bot, update):
@@ -44,6 +45,9 @@ async def receive(bot, update):
         thread = message.message_thread_id or 0
         if action == "/reset" or action.startswith(("reset:", "keep:")):
             await reset(c, bot, user, action)
+            return
+        if not action.startswith("stop:") and await limited(c, owner):
+            await bot.send_message(owner, LIMIT, message_thread_id=thread or None)
             return
         if action.startswith("/") and action != "/cancel":
             await run(
