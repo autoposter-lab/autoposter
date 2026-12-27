@@ -4,6 +4,8 @@ import { AppRoot, Button, Spinner } from '@telegram-apps/telegram-ui'
 import { ArrowLeft, Plus, ChevronRight, FilePenLine } from 'lucide-react'
 import { api, loginHint, type Post } from './api'
 
+import { Channel } from './Channel'
+
 const Editor = lazy(() => import('./Editor'))
 
 function Drafts({ open }: { open: (id: number | 'new') => void }) {
@@ -39,6 +41,17 @@ function Draft({ id, back }: { id: number, back: () => void }) {
   </>
 }
 
+function Home({ open }: { open: (id: number | 'new') => void }) {
+  const [channel, select] = useState(false)
+  return <>
+    <nav>
+      <button aria-pressed={!channel} onClick={() => select(false)}>Мои посты</button>
+      <button aria-pressed={channel} onClick={() => select(true)}>Мой канал</button>
+    </nav>
+    {channel ? <Channel /> : <Drafts open={open} />}
+  </>
+}
+
 export function App() {
   const [client] = useState(() => new QueryClient({
     defaultOptions: {
@@ -52,7 +65,7 @@ export function App() {
       <main><Suspense fallback={<Spinner size="m" />}>
         {!window.Telegram?.WebApp.initData ? <p role="alert">{loginHint}</p>
           : id === 'new' ? <Editor back={() => open(0)} />
-          : id ? <Draft id={id} back={() => open(0)} /> : <Drafts open={open} />}
+          : id ? <Draft id={id} back={() => open(0)} /> : <Home open={open} />}
       </Suspense></main>
     </QueryClientProvider>
   </AppRoot>

@@ -99,3 +99,14 @@ it('не создаёт тему повторно без нажатия посл
   expect(screen.getByRole('textbox').textContent).toBe('Мой черновик')
   expect(server).toHaveBeenCalledTimes(2)
 })
+
+it.each([
+  [null, false, 'Канал не выбран'],
+  ['Базы данных', true, 'Публикация подключена'],
+])('показывает состояние канала %s', async (name, connected, expected) => {
+  server.mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ name, connected, can_publish: connected }))
+  render(<App />)
+  fireEvent.click(screen.getByText('Мой канал'))
+  await screen.findByText(expected)
+})
