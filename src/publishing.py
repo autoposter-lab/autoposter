@@ -220,6 +220,17 @@ async def preview(c, bot, d, due=None):
     )
 
 
+async def cancel_time(c, bot, d):
+    # Старые кнопки и календарь теряют силу, даже если пост уже нельзя показать.
+    await run(
+        c, "UPDATE dialogs SET preview=NULL,chosen=NULL,waiting=NULL WHERE id=:id", id=d["id"]
+    )
+    try:
+        await preview(c, bot, d)
+    except ValueError as exc:
+        raise ValueError(f"Выбор времени отменён. {exc}") from exc
+
+
 async def confirm(c, bot, d):
     user = await active(c, d["owner"])
     if not user["connected"]:
@@ -291,7 +302,7 @@ async def handle(c, bot, d, message, action):
         await preview(c, bot, d)
     elif d["waiting"] == "date" and action in {"", "/cancel"}:
         if action == "/cancel" or (message.text or "").strip().casefold() == "отмена":
-            await preview(c, bot, d)
+            await cancel_time(c, bot, d)
         else:
             await preview(c, bot, d, parse_time((message.text or "").strip(), CHAT_FORMAT))
     elif key in {"now", "back", "plan", "schedule", "change", "return", "abort"}:
@@ -308,7 +319,7 @@ async def handle(c, bot, d, message, action):
         elif key in {"plan", "change"}:
             await ask_time(c, bot, d)
         elif key in {"return", "abort"}:
-            await preview(c, bot, d)
+            await cancel_time(c, bot, d)
         else:
             await run(c, "UPDATE dialogs SET preview=NULL WHERE id=:id", id=d["id"])
             await card(c, bot, d)

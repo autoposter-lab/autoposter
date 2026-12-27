@@ -229,6 +229,78 @@ async def test_manual(db, monkeypatch):
         assert (await one(c, "SELECT count(*) n FROM jobs"))["n"] == 2
 
 
+@pytest.mark.parametrize("separator", [" ", "\n"])
+async def test_inline_post(db, monkeypatch, separator):
+    from src.cards import plain
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    text = "Сократи https://example.org\n\nВторой абзац"
+    await receive(bot, event(1, f"/post{separator}{text}"))
+    await receive(bot, event(1, "/post Другой пост"))
+    assert "/new" in bot.send_message.call_args.args[1]
+    async with db.connect() as c:
+        d = await one(c, "SELECT * FROM dialogs")
+        assert d["manual"] and d["waiting"] is None
+        assert plain(d["document"]) == text
+        assert not await one(c, "SELECT id FROM materials")
+        assert not await one(c, "SELECT id FROM jobs")
+
+
+@pytest.mark.parametrize("kind", ["document", "photo"])
+async def test_manual_caption(db, monkeypatch, kind):
+    from src.cards import paragraph
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    store = AsyncMock()
+    monkeypatch.setattr("src.files.store_file", store)
+    await receive(bot, event(1, "/start"))
+    await receive(bot, event(1, "/post"))
+    file = {"file_id": "file", "file_unique_id": "file"}
+    media = [dict(file, width=100, height=100)] if kind == "photo" else file
+    caption = "Напиши мне в пятницу"
+    await receive(bot, event(1, caption=caption, **{kind: media}))
+    store.assert_awaited_once()
+    async with db.connect() as c:
+        d = await one(c, "SELECT * FROM dialogs")
+        assert d["manual"] and d["waiting"] is None
+        assert d["document"] == paragraph(caption)
+        assert d["attachment_id"] is None
+        assert not await one(c, "SELECT id FROM jobs")
+
+
+async def test_limit_allows_manual_post_and_blocks_generation(db, monkeypatch):
+    from src.db import run
+    from src.usage import LIMIT
+
+    bot = AsyncMock()
+    bot.get_chat_member.return_value.status = "creator"
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    monkeypatch.setattr(settings, "limit", 0)
+    for text in ("/start", "/post", "/cancel"):
+        await receive(bot, event(1, text))
+    assert "Ввод отменён" in bot.send_message.call_args.args[1]
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET channel=-1000000000015,connected=now() WHERE id=1")
+    for text in ("/post", "Текст"):
+        await receive(bot, event(1, text))
+    assert bot.send_message.call_args.args[1] == "Текст"
+    publish = bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard[0][1]
+    await receive(bot, event(1, button=publish.callback_data))
+    now = bot.send_rich_message.call_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    await receive(bot, event(1, button=now.callback_data))
+    await receive(bot, event(1, "Напиши пост", thread=2))
+    assert bot.send_message.call_args.args[1] == LIMIT
+    async with db.connect() as c:
+        assert await one(c, "SELECT id FROM releases WHERE state='pending'")
+        assert not await one(c, "SELECT id FROM jobs")
+
+
 async def test_cancel_delete(db, monkeypatch):
     bot = AsyncMock()
     bot.send_message.return_value.message_id = 33

@@ -31,8 +31,10 @@ async def receive(bot, update):
     ):
         return
     owner = sender.id
-    action = (callback.data or "") if callback else (message.text or "").split(" ")[0]
+    text = message.text or ""
+    action = text.split(maxsplit=1)[0] if text.startswith("/") else ""
     if callback:
+        action = callback.data or ""
         with suppress(TelegramAPIError):
             await bot.answer_callback_query(callback.id)
     elif action not in (
@@ -59,11 +61,6 @@ async def receive(bot, update):
             await bot.send_message(owner, "Нет доступа")
             return
         thread = message.message_thread_id or 0
-        if not action.startswith(("stop:", "reset:", "keep:", "/reset")) and await limited(
-            c, owner
-        ):
-            await bot.send_message(owner, LIMIT, message_thread_id=thread or None)
-            return
         if action.startswith("/") and action != "/cancel":
             await run(
                 c,
@@ -94,6 +91,12 @@ async def receive(bot, update):
             await bot.send_message(owner, str(exc), message_thread_id=thread or None)
 
 
+async def save_manual(c, bot, d, text):
+    fresh = await save(c, d, d["version"], paragraph(text), manual=True)
+    await name_topic(c, bot, d, text)
+    await card(c, bot, fresh)
+
+
 async def route(c, bot, d, message, action):
     owner, thread = d["owner"], d["thread"] or None
     if action in ("post", "/post"):
@@ -107,6 +110,10 @@ async def route(c, bot, d, message, action):
             d=d["id"],
         ):
             raise ValueError("Дождитесь ответа или откройте другую тему через /new.")
+        post_text = message.text[len(action) + 1 :] if action == "/post" else ""
+        if post_text.strip():
+            await save_manual(c, bot, d, post_text)
+            return
         await run(c, "UPDATE dialogs SET waiting='post' WHERE id=:id", id=d["id"])
         cancel = InlineKeyboardButton(text="Отмена", callback_data="/cancel")
         await bot.send_message(
@@ -135,15 +142,13 @@ async def route(c, bot, d, message, action):
     if action:
         return
     text = message.text or message.caption or ""
-    if d["waiting"] == "post" and message.text:
-        fresh = await save(c, d, d["version"], paragraph(text), manual=True)
-        await name_topic(c, bot, d, text)
-        await card(c, bot, fresh)
-        return
     if message.document or message.photo:
         from .files import store_file
 
         await store_file(c, bot, d, message)
+    if d["waiting"] == "post" and text:
+        await save_manual(c, bot, d, text)
+        return
     if d["manual"] and text:
         raise ValueError(
             "Я сохранил только первое сообщение. Чтобы добавить продолжение, нажмите „Редактировать“. Если нужна моя помощь, нажмите „Доработать с ИИ“"
@@ -159,6 +164,8 @@ async def route(c, bot, d, message, action):
         if message.document or message.photo or urls:
             await receipt(c, bot, d)
         return
+    if await limited(c, owner):
+        raise ValueError(LIMIT)
     await name_topic(c, bot, d, text)
     await run(c, "UPDATE dialogs SET receipt=NULL WHERE id=:id", id=d["id"])
     job = await one(

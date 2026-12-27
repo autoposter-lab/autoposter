@@ -275,6 +275,34 @@ async def test_exit_time_and_expired_confirmation(db, bot, dialog, clock):
             assert not await one(c, "SELECT id FROM releases")
 
 
+@pytest.mark.parametrize(
+    "action,failure",
+    [("/cancel", "право"), ("Отмена", "недоступен"), ("abort", "право"), ("return", "недоступен")],
+)
+async def test_cancel_time_when_preview_fails(db, bot, dialog, clock, action, failure):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog)
+        await press(c, bot, dialog, f"plan:{d['preview']}")
+        d = await enter(c, bot, dialog, "01.01.2030 18:30")
+        if action != "return":
+            await press(c, bot, dialog, f"change:{d['preview']}")
+            d = await load(c, dialog)
+        if failure == "право":
+            bot.get_chat_member.return_value.can_post_messages = False
+        else:
+            await run(c, "UPDATE dialogs SET attachment_id=42 WHERE id=:d", d=dialog)
+        with pytest.raises(ValueError, match=f"Выбор времени отменён.*{failure}"):
+            if action == "Отмена":
+                await enter(c, bot, dialog, action)
+            elif action == "/cancel":
+                await press(c, bot, dialog, action)
+            else:
+                await press(c, bot, dialog, f"{action}:{d['preview']}")
+        after = await load(c, dialog)
+        assert after["waiting"] is after["preview"] is after["chosen"] is None
+        assert not await one(c, "SELECT id FROM releases")
+
+
 @pytest.mark.parametrize("outcome", ["cancel", "success", "revoke"])
 async def test_scheduled_release(db, bot, dialog, clock, outcome):
     async with db.begin() as c:
