@@ -95,6 +95,8 @@ async def test_first_save_and_version(web):
     assert first.json() == retry.json()
     bot.create_forum_topic.assert_awaited_once_with(1, "Авторский текст")
     bot.send_message.assert_awaited_once()
+    markup = bot.send_message.await_args.kwargs["reply_markup"]
+    assert all(button.text != "Доработать с ИИ" for row in markup.inline_keyboard for button in row)
     assert bot.send_message.await_args.kwargs["message_thread_id"] == 78
     url = f"/api/posts/{first.json()['id']}"
     updated = {"version": 1, "document": paragraph("Новое вступление"), "attachment_id": None}

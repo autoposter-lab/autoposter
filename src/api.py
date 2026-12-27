@@ -173,7 +173,7 @@ async def create(s: Author, data: NewPost):
         title=title,
         request=data.request_id,
     )
-    saved = await cards.save(s.c, d, 0, data.document, manual=True)
+    saved = await cards.save(s.c, d, 0, data.document)
     await cards.card(s.c, s.bot, saved)
     return await details(s, saved)
 
