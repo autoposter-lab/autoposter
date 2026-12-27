@@ -278,3 +278,13 @@ async def import_archive(s: Author, request: Request):
 async def clear_archive(s: Authorized):
     await archive.clear(s.c, s.user)
     return {}
+
+
+@router.get("/files/{file_id}")
+async def material(s: Author, file_id: int):
+    data, mime = await files.download(s.c, s.owner, file_id)
+    return Response(
+        data,
+        media_type=mime,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )

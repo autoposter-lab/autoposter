@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from src import publishing
+from src import files, publishing
 from src.api import router
 from src.cards import paragraph, save
 from src.config import settings
@@ -231,3 +231,27 @@ async def test_archive_status_and_clear(web, db):
     assert channel["name"] == "История" and not channel["importing"]
     async with db.begin() as c:
         assert (await run(c, "SELECT count(*) FROM imports")).scalar_one() == 0
+
+
+async def test_image_access_and_selection(web, db, monkeypatch):
+    client, _, post_id = web
+    async with db.begin() as c:
+        result = await run(
+            c,
+            """INSERT INTO materials(dialog,name,mime,object_key)
+            VALUES (:d,'График.png','image/png','chart') RETURNING id""",
+            d=post_id,
+        )
+        image = result.scalar_one()
+        other = await dialog(c, 1, 200)
+        saved = await save(c, other, 0, paragraph("Другой пост"))
+    monkeypatch.setattr(files, "get", lambda key: b"chart")
+    url = f"/api/files/{image}"
+    assert (await client.get(url, headers={"Authorization": signed(2)})).status_code == 422
+    response = await client.get(url)
+    assert response.content == b"chart" and response.headers["cache-control"] == "no-store"
+    document = paragraph("Текст")
+    document["content"].append({"type": "attachmentImage", "attrs": {"attachmentId": image}})
+    edit = {"version": 1, "document": document, "attachment_id": None}
+    assert (await client.put(f"/api/posts/{saved['id']}", json=edit)).status_code == 422
+    assert (await client.put(f"/api/posts/{post_id}", json=edit)).json()["document"] == document
