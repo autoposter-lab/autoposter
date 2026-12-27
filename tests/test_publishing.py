@@ -5,6 +5,7 @@ import pytest
 from aiogram import types
 
 from src import publishing as pub
+from src.cards import paragraph, save
 from src.db import one, run
 
 
@@ -12,6 +13,7 @@ from src.db import one, run
 def bot():
     bot = AsyncMock()
     bot.id = 7
+    bot.send_message.return_value.message_id = 3
     bot.get_chat_member.return_value = SimpleNamespace(
         status="administrator", can_post_messages=True
     )
@@ -73,3 +75,61 @@ async def test_bot_cannot_post(bot):
     bot.get_chat_member.return_value.can_post_messages = False
     with pytest.raises(ValueError, match="бота"):
         await pub.rights(bot, 42, -15)
+
+
+async def prepare(c, bot, dialog, manual=False):
+
+    d = await save(c, await load(c, dialog), 0, paragraph("Тест"), manual=manual)
+    await select(c, bot, dialog)
+    await pub.preview(c, bot, d)
+    return await load(c, dialog)
+
+
+async def press(c, bot, dialog, action):
+    return await pub.handle(
+        c, bot, await load(c, dialog), SimpleNamespace(chat_shared=None), action
+    )
+
+
+async def test_connect_from_preview_and_back(db, dialog, bot):
+
+    async with db.begin() as c:
+        d = await save(c, await load(c, dialog), 0, paragraph("Тест"))
+        await press(c, bot, dialog, f"publish:{dialog}:1")
+        key = (await load(c, dialog))["channel_request"]
+        shared = types.ChatShared(request_id=key, chat_id=-1000000000015)
+        await pub.handle(c, bot, await load(c, dialog), SimpleNamespace(chat_shared=shared), "")
+        token = (await load(c, dialog))["preview"]
+        assert bot.send_rich_message.await_args.kwargs["chat_id"] == 42
+        await press(c, bot, dialog, f"back:{token}")
+        with pytest.raises(ValueError, match="устарел"):
+            await press(c, bot, dialog, f"now:{token}")
+        await pub.preview(c, bot, d)
+        token = (await load(c, dialog))["preview"]
+        await save(c, d, 1, paragraph("Правка"))
+        with pytest.raises(ValueError, match="устарел"):
+            await press(c, bot, dialog, f"now:{token}")
+        assert not await one(c, "SELECT id FROM releases")
+
+
+async def test_concurrent_confirmations(db, dialog, bot, monkeypatch):
+    import asyncio
+
+    enqueue = AsyncMock()
+    monkeypatch.setattr(pub, "enqueue", enqueue)
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog)
+
+    async def confirm():
+        async with db.begin() as c:
+            await run(c, "SELECT id FROM users WHERE id=42 FOR UPDATE")
+            return await press(c, bot, dialog, f"now:{d['preview']}")
+
+    outcomes = await asyncio.gather(confirm(), confirm(), return_exceptions=True)
+    assert outcomes.count(True) == 1
+    assert any(isinstance(result, ValueError) for result in outcomes)
+    async with db.begin() as c:
+        release = await one(c, "SELECT * FROM releases")
+        assert release["document"] == d["document"]
+        assert release["state"] == "pending"
+    enqueue.assert_awaited_once()
