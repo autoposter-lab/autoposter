@@ -1,4 +1,5 @@
 import pytest
+
 from src.db import one, run
 from src.queue import enqueue
 
@@ -28,9 +29,10 @@ async def test_atomic(db):
 
 
 async def test_paid_interruption(db):
-    from src.usage import meter
-    from src.jobs import process
     from unittest.mock import AsyncMock
+
+    from src.jobs import process
+    from src.usage import meter
 
     async with db.begin() as c:
         await run(c, "INSERT INTO users(id,started) VALUES(91,true)")

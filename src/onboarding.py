@@ -1,11 +1,13 @@
 import asyncio
+
 from aiogram import Bot
+from aiogram.types import InlineKeyboardButton as Button
 from aiogram.types import (
-    InlineKeyboardButton as Button,
     InlineKeyboardMarkup,
-    WebAppInfo,
     MenuButtonWebApp,
+    WebAppInfo,
 )
+
 from .config import settings
 from .db import run
 

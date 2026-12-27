@@ -1,4 +1,5 @@
 import os
+
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -14,8 +15,8 @@ if url:
 async def db():
     if not url:
         pytest.skip("Требуется TEST_DATABASE_URL")
-    from src.db import engine, run
     from src.config import settings
+    from src.db import engine, run
 
     if settings.database_url != url:
         raise RuntimeError("Нужна тестовая база")

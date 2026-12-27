@@ -1,4 +1,5 @@
 import procrastinate
+
 from .config import settings
 
 queue = procrastinate.App(

@@ -1,9 +1,10 @@
 from secrets import compare_digest
-from fastapi import HTTPException, Request
-from aiogram.types import Update
-from .chat import receive
-from fastapi import FastAPI
+
 from aiogram import Bot
+from aiogram.types import Update
+from fastapi import FastAPI, HTTPException, Request
+
+from .chat import receive
 from .config import settings
 from .db import engine, run
 

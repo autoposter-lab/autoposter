@@ -1,13 +1,15 @@
 import secrets
 from time import time
+
 from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     KeyboardButton,
     KeyboardButtonRequestUsers,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
 )
+
 from .config import settings
 from .db import one, run
 
@@ -54,11 +56,11 @@ async def admin(c, bot, user, message, action):
         await bot.send_message(
             owner, f"Выбран пользователь {target}", reply_markup=ReplyKeyboardRemove()
         )
-        button = InlineKeyboardButton(
+        confirm = InlineKeyboardButton(
             text="Подтвердить", callback_data=f"access:{shared.request_id}"
         )
         await bot.send_message(
-            owner, "Выдать доступ?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]])
+            owner, "Выдать доступ?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[confirm]])
         )
     elif action == f"access:{user['request']}" and user["target"]:
         await run(

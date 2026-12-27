@@ -1,10 +1,14 @@
-from .cards import edit_action
-from .dialogs import dialog, name_topic
-from .queue import enqueue
-from .dialogs import new_topic
-from .onboarding import greet
+from contextlib import suppress
+
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from .access import admin, participant
-from .db import engine, one
+from .cards import card, edit_action, paragraph, save
+from .db import engine, one, run
+from .dialogs import dialog, name_topic, new_topic
+from .onboarding import greet
+from .queue import enqueue
 
 
 async def receive(bot, update):
@@ -16,7 +20,8 @@ async def receive(bot, update):
     owner = sender.id
     action = (callback.data or "") if callback else (message.text or "").split(" ")[0]
     if callback:
-        await bot.answer_callback_query(callback.id)
+        with suppress(TelegramAPIError):
+            await bot.answer_callback_query(callback.id)
     elif not action.startswith("/"):
         action = ""
     async with engine.begin() as c:
@@ -30,6 +35,15 @@ async def receive(bot, update):
         if not user:
             await bot.send_message(owner, "Нет доступа")
             return
+        thread = message.message_thread_id or 0
+        if action.startswith("/") and action != "/cancel":
+            await run(
+                c,
+                """UPDATE dialogs SET waiting=NULL,preview=NULL,chosen=NULL
+                WHERE owner=:o AND thread=:t AND waiting IS NOT NULL""",
+                o=owner,
+                t=thread,
+            )
         if (
             message.users_shared
             or action.startswith("access:")
@@ -37,7 +51,6 @@ async def receive(bot, update):
         ):
             await admin(c, bot, user, message, action)
             return
-        thread = message.message_thread_id or 0
         if await greet(c, bot, user, thread, action):
             return
         if action == "/new":
@@ -52,6 +65,34 @@ async def receive(bot, update):
 
 async def route(c, bot, d, message, action):
     owner, thread = d["owner"], d["thread"] or None
+    if action in ("post", "/post"):
+        if d["document"]:
+            raise ValueError(
+                "Здесь уже есть пост. Для следующего откройте новую тему через /new и нажмите „Создать пост“"
+            )
+        if await one(
+            c,
+            "SELECT id FROM jobs WHERE dialog=:d AND state IN ('queued','working','paid') LIMIT 1",
+            d=d["id"],
+        ):
+            raise ValueError("Дождитесь ответа или откройте другую тему через /new.")
+        await run(c, "UPDATE dialogs SET waiting='post' WHERE id=:id", id=d["id"])
+        cancel = InlineKeyboardButton(text="Отмена", callback_data="/cancel")
+        await bot.send_message(
+            owner,
+            "Пришлите текст одним сообщением. Сохраню его как есть. Для длинного текста откройте „Мои посты“ и нажмите „Создать пост“. Отмена через /cancel.",
+            message_thread_id=thread,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[cancel]]),
+        )
+        return
+    if action == "/cancel" and d["waiting"] != "date":
+        if not d["waiting"]:
+            raise ValueError(
+                "Сейчас отменять нечего. Запланированный пост можно отменить в „Моих постах“"
+            )
+        await run(c, "UPDATE dialogs SET waiting=NULL WHERE id=:id", id=d["id"])
+        await bot.send_message(owner, "Ввод отменён.", message_thread_id=thread)
+        return
     if action == "keep":
         return
     if action.startswith(("delete:", "erase:", "ai:")):
@@ -65,6 +106,15 @@ async def route(c, bot, d, message, action):
     if action:
         return
     text = message.text or message.caption or ""
+    if d["waiting"] == "post" and message.text:
+        fresh = await save(c, d, d["version"], paragraph(text), manual=True)
+        await name_topic(c, bot, d, text)
+        await card(c, bot, fresh)
+        return
+    if d["manual"] and text:
+        raise ValueError(
+            "Я сохранил только первое сообщение. Чтобы добавить продолжение, нажмите „Редактировать“. Если нужна моя помощь, нажмите „Доработать с ИИ“"
+        )
     if not text.strip():
         return
     await name_topic(c, bot, d, text)

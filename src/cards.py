@@ -1,9 +1,12 @@
 import json
-from aiogram.types import InlineKeyboardButton as Button, InlineKeyboardMarkup
+
 from aiogram.exceptions import TelegramAPIError
-from .onboarding import web
+from aiogram.types import InlineKeyboardButton as Button
+from aiogram.types import InlineKeyboardMarkup
+
 from .db import one, run
 from .dialogs import dialog_url as dialog_url
+from .onboarding import web
 
 
 def plain(document: dict) -> str:

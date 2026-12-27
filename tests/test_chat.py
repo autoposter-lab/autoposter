@@ -1,18 +1,20 @@
-from unittest.mock import AsyncMock
 from itertools import count
+from unittest.mock import AsyncMock
+
 from aiogram.types import Update
 from fastapi.testclient import TestClient
-from src.config import settings
+
 from src.chat import receive
-from src.main import app
+from src.config import settings
 from src.db import one
+from src.main import app
 
 ids = count(1)
 
 
 def event(owner, text="", thread=0, button="", **fields):
     ident = next(ids)
-    sender = dict(id=owner, first_name="Автор", is_bot=False)
+    sender = {"id": owner, "first_name": "Автор", "is_bot": False}
     message = {
         "message_id": ident,
         "date": 1770000000,
@@ -54,7 +56,9 @@ async def test_grant(db, monkeypatch):
         await receive(bot, event(1, "/grant_access"))
         key = bot.send_message.call_args.kwargs["reply_markup"].keyboard[0][0]
         request = key.request_users.request_id
-        await receive(bot, event(1, users_shared=dict(request_id=request, users=[dict(user_id=2)])))
+        await receive(
+            bot, event(1, users_shared={"request_id": request, "users": [{"user_id": 2}]})
+        )
         await receive(bot, event(1, button=f"access:{request}"))
     await receive(bot, event(2, "/grant_access"))
     assert bot.send_message.call_args.args == (2, "Нет доступа")
@@ -91,9 +95,9 @@ async def test_topics(db, monkeypatch):
 
 async def test_jobs(db, monkeypatch):
     from src import agent
-    from src.jobs import process
     from src.cards import paragraph
     from src.db import rows
+    from src.jobs import process
 
     bot = AsyncMock()
     bot.send_message.return_value.message_id = 15
@@ -117,3 +121,29 @@ async def test_jobs(db, monkeypatch):
     assert mock.await_args_list[2].kwargs["history"] == [("Начало", "А")]
     assert mock.await_args_list[2].kwargs["document"] == paragraph("А")
     assert bot.edit_message_text.call_args.args[0] == "Б"
+
+
+async def test_manual(db, monkeypatch):
+    from src.cards import plain
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    for t in (2, 3):
+        await receive(bot, event(1, "/post", t))
+    await receive(bot, event(1, "/cancel", 3))
+    text = "Сократи https://example.org"
+    await receive(bot, event(1, text, 2))
+    await receive(bot, event(1, "продолжение", 2))
+    async with db.connect() as c:
+        d = await one(c, "SELECT * FROM dialogs WHERE thread=2")
+        assert plain(d["document"]) == text
+        assert not await one(c, "SELECT id FROM jobs")
+    await receive(bot, event(1, thread=2, button=f"ai:{d['id']}:1"))
+    await receive(bot, event(1, "Запрос", 2))
+    await receive(bot, event(1, "Задание", 3))
+    await receive(bot, event(1, "/post", 3))
+    assert "/new" in bot.send_message.call_args.args[1]
+    async with db.connect() as c:
+        assert (await one(c, "SELECT count(*) n FROM jobs"))["n"] == 2

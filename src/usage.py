@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 from time import monotonic
-from .db import engine, one, run
+
 from .config import settings
+from .db import engine, one, run
 
 LIMIT = "Лимит на сегодня исчерпан. Возвращайтесь завтра."
 

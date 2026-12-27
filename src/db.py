@@ -1,6 +1,8 @@
 from typing import Any
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
 from .config import settings
 
 engine = create_async_engine(settings.database_url, pool_pre_ping=True, hide_parameters=True)

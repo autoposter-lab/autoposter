@@ -1,4 +1,4 @@
-from src.cards import plain, paragraph
+from src.cards import paragraph, plain
 
 
 def test_text():
@@ -7,9 +7,10 @@ def test_text():
 
 async def test_stale(db):
     import pytest
+
     from src.cards import save
-    from src.dialogs import dialog
     from src.db import run
+    from src.dialogs import dialog
 
     async with db.begin() as c:
         await run(c, "INSERT INTO users(id) VALUES(5)")
