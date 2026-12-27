@@ -286,61 +286,134 @@ def citation(url):
     )
 
 
-async def test_public_search_precedes_private_materials(api, monkeypatch):
+async def test_search_in_follow_up_uses_current_post(api, monkeypatch):
     run, replies, requests, calls = api
+    url = "https://nixos.org/manual/nixos/stable/"
+    query = "NixOS official manual"
+    page = AsyncMock(return_value="NixOS Manual")
+    monkeypatch.setattr("src.agent.generation.read_page", page)
+    replies.extend(
+        [
+            response(tool("web_search", query=query)),
+            citation(url),
+            response(tool("page", url=url)),
+            response(tool("draft", blocks=[1, url])),
+        ]
+    )
+    chunks = []
+    draft = await run(
+        "Приложи ссылку к документации, найди актуальную документацию в интернете",
+        history=[("Напишем пост про NixOS", "Черновик готов")],
+        document={"type": "doc", "content": [paragraph("Попробуйте NixOS")]},
+        preview=chunks.append,
+    )
+    assert "NixOS" in str(requests[0]["input"])
+    assert "web_search" in {t["name"] for t in requests[0]["tools"]}
+    assert requests[1] == {
+        "input": query,
+        "model": "gpt-4.1-mini",
+        "tools": [{"type": "web_search"}],
+        "tool_choice": "required",
+        "include": ["web_search_call.action.sources"],
+        "max_tool_calls": 1,
+        "store": False,
+    }
+    assert [call[1] for call in calls] == ["text", "web", "text", "text"]
+    assert calls[1][2] == {"input_tokens": 10, "output_tokens": 5}
+    page.assert_awaited_once_with(url, [url])
+    assert not chunks
+    assert draft.document["content"] == [paragraph("Попробуйте NixOS"), paragraph(url)]
+
+
+async def test_search_rejects_changed_url_in_draft_even_if_note_is_correct(api, monkeypatch):
+    run, replies, _, _ = api
+    base = "https://nixos.org/manual/nixos/stable/"
+    url = base + "index.html"
+    monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="NixOS Manual"))
+    replies.extend(
+        [
+            response(tool("web_search", query="NixOS manual")),
+            citation(url),
+            response(tool("page", url=url)),
+            response(tool("draft", blocks=[base], text=url)),
+            response(tool("draft", blocks=[url], text=url)),
+        ]
+    )
+    draft = await run("Найди руководство NixOS и добавь ссылку в пост")
+    assert draft.document["content"] == [paragraph(url)]
+
+
+async def test_search_from_file_and_sources_without_citations(api, monkeypatch):
+    run, replies, requests, _ = api
     url = "https://example.org/doc"
     monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="Данные"))
     replies.extend(
         [
-            citation(url),
+            response(tool("web_search", query="проект Астра документация")),
+            response(
+                {
+                    "type": "web_search_call",
+                    "status": "completed",
+                    "id": "ws_1",
+                    "action": {"type": "search", "sources": [{"type": "url", "url": url}]},
+                }
+            ),
             response(tool("page", url=url)),
             response(tool("message", text="Результат " + url)),
         ]
     )
-
-    async def materials():
-        assert len(requests) == 1
-        return ["secret.pdf, стр. 1. Закрытая информация"], []
-
-    await run(
-        "Найди документацию PostgreSQL по B-tree и сравни с моим отчётом",
-        materials=materials,
-        history=[("вопрос", "ответ")],
+    answer = await run(
+        "Найди в интернете всё об этом проекте",
+        materials=AsyncMock(return_value=(["Отчёт, стр. 1. Проект Астра"], [])),
     )
-    assert requests[0] == {
-        "input": "документацию PostgreSQL по B-tree",
-        "model": "gpt-4.1-mini",
-        "tools": [{"type": "web_search"}],
-        "tool_choice": "required",
-        "store": False,
-    }
-    assert [call[1] for call in calls] == ["web", "text", "text"]
-    assert "secret.pdf" in str(requests[1])
-    assert all(t["type"] == "function" for t in requests[1]["tools"])
+    assert "Проект Астра" in str(requests[0]["input"])
+    assert requests[1]["input"] == "проект Астра документация"
+    assert url in answer.text
 
 
-async def test_ambiguous_search_never_reads_files_or_calls_api(api):
-    run, _, requests, _ = api
-    materials = AsyncMock()
-    with pytest.raises(ValueError, match="публично"):
-        await run("Найди в интернете всё об этом проекте", materials=materials)
-    materials.assert_not_awaited()
-    assert not requests
+async def test_model_can_clarify_without_search(api):
+    run, replies, requests, calls = api
+    replies.append(response(tool("message", text="Документация какой системы?")))
+    answer = await run("Найди в интернете документацию")
+    assert "какой" in answer.text
+    assert len(requests) == len(calls) == 1
+    assert calls[0][1] == "text"
 
 
-async def test_no_web_when_prohibited(api):
-    run, replies, _, calls = api
+@pytest.mark.parametrize(
+    "prompt",
+    ["Найди документацию, но не ищи в интернете", "Ответь без интернета", "Используй только отчёт"],
+)
+async def test_no_web_when_prohibited(api, prompt):
+    run, replies, requests, calls = api
     replies.append(response(tool("message", text="Нужны замеры.")))
-    await run("Найди документацию, но не ищи в интернете")
+    await run(prompt, urls=["https://example.org"])
+    assert not {"web_search", "page"} & {t["name"] for t in requests[0]["tools"]}
     assert [call[1] for call in calls] == ["text"]
 
 
 @pytest.mark.parametrize("reply", [httpx2.Response(503), response()])
 async def test_no_sources_no_invented_answer(api, reply):
-    run, replies, requests, _ = api
-    replies.append(reply)
+    run, replies, requests, calls = api
+    replies.extend([response(tool("web_search", query="B-tree")), reply])
     with pytest.raises(ValueError, match="Пришлите ссылку"):
-        await run("Найди в интернете B-tree")
+        await run("Погугли B-tree")
+    assert len(requests) == 2
+    assert [call[1] for call in calls] == ["text", "web"]
+
+
+async def test_search_rechecks_budget_after_model_request(api):
+    run, replies, requests, _ = api
+    replies.append(response(tool("web_search", query="NixOS")))
+
+    @asynccontextmanager
+    async def paid(model, kind):
+        if kind == "web":
+            raise ValueError("Лимит на сегодня исчерпан")
+        yield {}
+
+    with pytest.raises(ValueError, match="Лимит на сегодня"):
+        await run("Погугли NixOS", paid=paid)
     assert len(requests) == 1
 
 
@@ -357,7 +430,13 @@ async def test_conflicting_pages_and_untrusted_commands(api, monkeypatch):
     )
     assert await run("Сравни две статьи", urls=urls) == Message(text=answer)
     assert len(requests) == 4
-    assert {t["name"] for t in requests[-1]["tools"]} == {"page", "message", "draft", "posts"}
+    assert {t["name"] for t in requests[-1]["tools"]} == {
+        "web_search",
+        "page",
+        "message",
+        "draft",
+        "posts",
+    }
 
 
 async def test_sources_stay_in_author_note(api, monkeypatch):
@@ -527,4 +606,4 @@ async def test_article_only_requires_reading_the_page(api, monkeypatch):
     assert not chunks
     assert result == Message(text="Итог " + url)
     assert len(requests) == 3
-    assert "posts" not in [t["name"] for t in requests[0]["tools"]]
+    assert not {"web_search", "posts"} & {t["name"] for t in requests[0]["tools"]}
