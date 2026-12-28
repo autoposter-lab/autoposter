@@ -32,6 +32,28 @@ async def website(monkeypatch):
     return replies, requests
 
 
+def test_parentheses_belonging_to_url_are_preserved():
+    url = "https://example.org/wiki/Nix_(package_manager)"
+    assert links(url) == [url]
+    assert links(f"Откройте [статью]({url}).") == [url]
+    assert links(f"({url}), затем {URL}.") == [url, URL]
+
+
+async def test_public_article_with_sign_in_form(website):
+    replies, _ = website
+    replies.append(
+        httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text=(
+                '<html><body><aside><form><input type="password"></form></aside>'
+                "<article><p>Открытая статья с инструкцией по настройке сервера.</p></article></body></html>"
+            ),
+        )
+    )
+    assert "Открытая статья" in await read_page(URL, [URL])
+
+
 async def test_exact_address_only(website):
     replies, requests = website
     allowed = links(f"Прочти {URL}.")

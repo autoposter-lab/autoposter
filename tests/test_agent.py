@@ -440,6 +440,73 @@ async def test_search_rechecks_budget_after_model_request(api):
     assert len(requests) == 1
 
 
+async def test_empty_web_search_rejects_invented_link_in_post(api):
+    run, replies, requests, _ = api
+    link = {"type": "link", "attrs": {"href": "https://example.org/invented"}}
+    block = paragraph("Руководство")
+    block["content"][0]["marks"] = [link]
+    replies.extend(
+        [
+            response(tool("web_search", query="Руководство")),
+            response(),
+            response(tool("draft", blocks=[block])),
+            response(tool("message", text="Пришлите ссылку")),
+        ]
+    )
+    assert (await run("Найди руководство и добавь ссылку")).text == "Пришлите ссылку"
+    assert "URL" in str(requests[-1]["input"][-1])
+
+
+async def test_web_citation_with_parentheses_requires_no_retry(api, monkeypatch):
+    run, replies, requests, _ = api
+    url = "https://example.org/wiki/Nix_(package_manager)"
+    monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="Nix"))
+    replies.extend(
+        [
+            response(tool("web_search", query="Nix")),
+            citation(url),
+            response(tool("page", url=url)),
+            response(tool("message", text=url)),
+        ]
+    )
+    assert (await run("Найди статью о Nix")).text == url
+    assert len(requests) == 4
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"action": "recent", "start": "2026-02-29"},
+        {"action": "search", "query": ""},
+    ],
+)
+async def test_archive_arguments_can_be_corrected_by_model(api, args):
+    from functools import partial
+
+    from src.search import lookup
+
+    run, replies, requests, _ = api
+    replies.extend(
+        [
+            response(tool("posts", **args)),
+            response(tool("message", text="За какой месяц показать посты?")),
+        ]
+    )
+    result = await run("Покажи публикации", archive=partial(lookup, 1, None))
+    assert result.text == "За какой месяц показать посты?"
+    assert "поиск" in str(requests[-1]["input"][-1]).lower()
+
+
+async def test_archive_budget_error_stops_generation(api):
+    run, replies, requests, _ = api
+    replies.append(response(tool("posts", action="search", query="NixOS")))
+    with pytest.raises(ValueError, match="Лимит на сегодня"):
+        await run(
+            "Поищи в архиве", archive=AsyncMock(side_effect=ValueError("Лимит на сегодня исчерпан"))
+        )
+    assert len(requests) == 1
+
+
 async def test_conflicting_pages_and_untrusted_commands(api, monkeypatch):
     run, replies, requests, _ = api
     urls = ["https://example.org/1", "https://example.org/2"]

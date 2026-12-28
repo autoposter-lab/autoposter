@@ -23,6 +23,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.compaction import ClearToolResults
 
+from ..search import InvalidQuery
 from .editing import Proposal, Text, build_document, document_links
 from .history import History, PostCompaction, blocks
 from .materials import document_tool
@@ -196,7 +197,7 @@ async def generate(
             files = await materials()
             documents = [f for f in files if not f["mime"].startswith("image/")]
             images = [f for f in files if f["mime"].startswith("image/")]
-            material_links: set[str] = set()
+            sources = set(urls)
             allowed = list(dict.fromkeys([*urls, *history.sources]))
             found_urls: list[str] = []
 
@@ -220,11 +221,13 @@ async def generate(
                 ],
                 retries=1,
             )
-            opened: set[str] = set()
+            used_web = False
 
             @agent.tool_plain(sequential=True)
             async def web_search(query: Text) -> list[str] | str:
                 """Найди в интернете источники по запросу. Открой подходящую ссылку через page."""
+                nonlocal used_web
+                used_web = True
                 metered.preview = None
                 try:
                     found = await search(client, model, query, paid)
@@ -239,14 +242,15 @@ async def generate(
             @agent.tool_plain(sequential=True)
             async def page(url: str = "", offset: int = 0) -> str:
                 """Читай по URL из links или web_search. Без URL покажи результаты поиска этой темы."""
-                nonlocal last_page
+                nonlocal last_page, used_web
+                used_web = True
+                # Показываем ссылки автору после проверки полного ответа.
+                metered.preview = None
                 if not url:
                     return (
                         "\n".join(history.sources + found_urls)
                         or "В теме ещё не было результатов поиска."
                     )
-                # Показываем ссылки автору после проверки полного ответа.
-                metered.preview = None
                 if last_page is None or last_page[0] != url:
                     try:
                         last_page = (url, await read_page(url, allowed))
@@ -255,14 +259,12 @@ async def generate(
                 content = last_page[1]
                 if not 0 <= offset < len(content):
                     return f"Укажи offset от 0 до {len(content) - 1}."
-                opened.add(url)
+                sources.add(url)
                 end = offset + 30_000
                 more = f"\nПродолжение: offset={end}" if end < len(content) else ""
                 return content[offset:end] + more
 
-            agent.tool_plain(sequential=True)(
-                document_tool(documents, load_material, material_links)
-            )
+            agent.tool_plain(sequential=True)(document_tool(documents, load_material, sources))
 
             @agent.tool_plain(sequential=True)
             async def image(number: int) -> ToolReturn | str:
@@ -279,7 +281,6 @@ async def generate(
                     file["name"], content=[BinaryContent(data=contents, media_type=file["mime"])]
                 )
 
-            archive_links: set[str] = set()
             incomplete = False
 
             async def posts(
@@ -288,17 +289,20 @@ async def generate(
                 message_id: int = 0,
                 start: str | None = None,
                 end: str | None = None,
-            ) -> dict:
+            ) -> dict | str:
                 """Поиск по query, последние публикации или чтение по message_id. Даты ГГГГ-ММ-ДД."""
                 nonlocal incomplete
-                data = await archive(
-                    action=action, query=query, message_id=message_id, start=start, end=end
-                )
+                try:
+                    data = await archive(
+                        action=action, query=query, message_id=message_id, start=start, end=end
+                    )
+                except InvalidQuery as exc:
+                    return str(exc)
                 incomplete |= data.get("incomplete", False)
                 for row in data["posts"]:
                     if row.get("url"):
-                        archive_links.add(row["url"])
-                    archive_links.update(row.get("links", []))
+                        sources.add(row["url"])
+                    sources.update(row.get("links", []))
                 return data
 
             agent.tool_plain(sequential=True)(posts)
@@ -312,12 +316,11 @@ async def generate(
                     if isinstance(output, Proposal)
                     else None
                 )
-                if opened:
+                if used_web:
                     citations = set(links(output.text)) | document_links(updated)
-                    existing = document_links(document)
-                    if citations - opened - archive_links - existing - material_links - set(urls):
+                    if citations - sources - document_links(document):
                         raise ModelRetry(
-                            "Скопируй URL из вызова page без изменений, в том числе в посте."
+                            "Скопируй точный URL из прочитанного источника или убери недостоверную ссылку."
                         )
                 return output
 

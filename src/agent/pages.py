@@ -1,7 +1,6 @@
 """Чтение открытых страниц без учётных данных и доступа к внутренней сети."""
 
 import asyncio
-import re
 import socket
 from ipaddress import ip_address
 
@@ -57,8 +56,6 @@ async def download(client: httpx.AsyncClient, url: httpx.URL) -> bytes | str:
                 data.extend(chunk)
             if mime == "text/plain":
                 return data.decode(response.encoding or "utf-8")
-            if re.search(rb"""type\s*=\s*['"]?password""", data, re.IGNORECASE):
-                raise ValueError
             return bytes(data)
     raise ValueError
 

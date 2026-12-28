@@ -10,8 +10,23 @@ from .metering import record_openai_usage
 LINK = re.compile(r'https?://[^\s<>"«»]+', re.IGNORECASE)
 
 
+def _trim_url(url: str) -> str:
+    # В адресе статьи скобки могут быть частью названия, а снаружи обрамлять ссылку.
+    brackets = {")": "(", "]": "[", "}": "{"}
+    extra = {end: url.count(end) - url.count(start) for end, start in brackets.items()}
+    end = len(url)
+    while end:
+        char = url[end - 1]
+        if extra.get(char, 0) > 0:
+            extra[char] -= 1
+        elif char not in ".,;:!?":
+            break
+        end -= 1
+    return url[:end]
+
+
 def links(text: str) -> list[str]:
-    return list(dict.fromkeys(url.rstrip(".,;:!?)]}") for url in LINK.findall(text)))
+    return list(dict.fromkeys(_trim_url(url) for url in LINK.findall(text)))
 
 
 async def search(client: AsyncOpenAI, model: str, query: str, paid: Callable) -> list[str]:
