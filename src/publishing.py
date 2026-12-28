@@ -9,7 +9,7 @@ from aiogram import exceptions, types
 from aiogram.exceptions import TelegramAPIError
 from sqlalchemy.exc import SQLAlchemyError
 
-from .cards import card, dialog_url, plain
+from .cards import card, clear_actions, dialog_url, plain
 from .config import settings
 from .db import engine, one, run
 from .files import validate_files
@@ -320,10 +320,11 @@ async def handle(c, bot, d, message, action):
         elif key in {"plan", "change"}:
             await ask_time(c, bot, d)
         elif key in {"return", "abort"}:
+            await clear_actions(bot, d["owner"], message.message_id)
             await cancel_time(c, bot, d)
         else:
             await run(c, "UPDATE dialogs SET preview=NULL WHERE id=:id", id=d["id"])
-            await card(c, bot, d)
+            await card(c, bot, d, preview_id=message.message_id)
     else:
         return False
     return True

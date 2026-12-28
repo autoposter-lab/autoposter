@@ -87,7 +87,7 @@ async def prepare(c, bot, dialog, manual=False):
 
 async def press(c, bot, dialog, action):
     return await pub.handle(
-        c, bot, await load(c, dialog), SimpleNamespace(chat_shared=None), action
+        c, bot, await load(c, dialog), SimpleNamespace(chat_shared=None, message_id=17), action
     )
 
 
@@ -110,6 +110,33 @@ async def test_connect_from_preview_and_back(db, dialog, bot):
         with pytest.raises(ValueError, match="устарел"):
             await press(c, bot, dialog, f"now:{token}")
         assert not await one(c, "SELECT id FROM releases")
+
+
+@pytest.mark.parametrize("edit_fails", [False, True])
+async def test_back_returns_current_actions_at_preview(db, dialog, bot, edit_fails):
+    async with db.begin() as c:
+        d = await prepare(c, bot, dialog, manual=True)
+        await run(c, "UPDATE dialogs SET card=10 WHERE id=:id", id=dialog)
+        bot.reset_mock()
+        if edit_fails:
+            bot.edit_message_text.side_effect = TimeoutError()
+        await press(c, bot, dialog, f"back:{d['preview']}")
+        restored = await load(c, dialog)
+        assert restored["preview"] is None
+        assert restored["card"] == (3 if edit_fails else 17)
+        if edit_fails:
+            assert bot.send_message.await_args.kwargs["message_thread_id"] == 5
+            markup = bot.send_message.await_args.kwargs["reply_markup"]
+        else:
+            bot.send_message.assert_not_awaited()
+            assert bot.edit_message_text.await_args.kwargs["message_id"] == 17
+            markup = bot.edit_message_text.await_args.kwargs["reply_markup"]
+        actions = [b.text for row in markup.inline_keyboard for b in row]
+        assert actions == ["Редактировать", "Опубликовать", "Удалить", "Доработать с ИИ"]
+        cleared = {
+            call.kwargs["message_id"] for call in bot.edit_message_reply_markup.await_args_list
+        }
+        assert cleared == ({10, 17} if edit_fails else {10})
 
 
 async def test_concurrent_confirmations(db, dialog, bot, monkeypatch):
@@ -268,6 +295,7 @@ async def test_exit_time_and_expired_confirmation(db, bot, dialog, clock):
                 d = await enter(c, bot, dialog, "01.01.2030 18:01")
                 if action == "return":
                     await press(c, bot, dialog, f"return:{d['preview']}")
+                    bot.edit_message_reply_markup.assert_awaited_with(chat_id=42, message_id=17)
                 else:
                     clock[0] = clock[0].replace(minute=1)
                     await press(c, bot, dialog, f"schedule:{d['preview']}")

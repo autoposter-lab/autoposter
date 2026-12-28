@@ -1,5 +1,6 @@
 import json
 import secrets
+from contextlib import suppress
 from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramAPIError
@@ -11,7 +12,7 @@ from .db import one, run
 from .dialogs import dialog_url
 from .onboarding import web
 
-__all__ = ["card", "dialog_url", "edit_action", "paragraph", "plain", "save"]
+__all__ = ["card", "clear_actions", "dialog_url", "edit_action", "paragraph", "plain", "save"]
 
 
 def plain(document: dict) -> str:
@@ -30,7 +31,12 @@ def paragraph(text):
     }
 
 
-async def card(c, bot, d):
+async def clear_actions(bot, owner, message_id):
+    with suppress(TelegramAPIError, TimeoutError):
+        await bot.edit_message_reply_markup(chat_id=owner, message_id=message_id)
+
+
+async def card(c, bot, d, *, preview_id=None):
     buttons = []
     key = f"{d['id']}:{d['version']}"
     if not d["document"]:
@@ -67,24 +73,31 @@ async def card(c, bot, d):
         else:
             text = "Пост отправляется."
     markup = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
-    if d["card"]:
+    # При возврате заменяем сам предпросмотр, иначе кнопки поста останутся выше в чате.
+    target = preview_id or d["card"]
+    if target:
         try:
             await bot.edit_message_text(
-                text, chat_id=d["owner"], message_id=d["card"], reply_markup=markup
+                text, chat_id=d["owner"], message_id=target, reply_markup=markup
             )
-            return
-        except TelegramAPIError as exc:
-            if "not found" not in exc.message.lower():
+        except (TelegramAPIError, TimeoutError) as exc:
+            if not preview_id and "not found" not in str(exc).lower():
                 return
-        except TimeoutError:
+            target = None
+    if not target:
+        try:
+            sent = await bot.send_message(
+                d["owner"], text, message_thread_id=d["thread"] or None, reply_markup=markup
+            )
+            target = sent.message_id
+        except (TelegramAPIError, TimeoutError):
             return
-    try:
-        sent = await bot.send_message(
-            d["owner"], text, message_thread_id=d["thread"] or None, reply_markup=markup
-        )
-        await run(c, "UPDATE dialogs SET card=:card WHERE id=:id", card=sent.message_id, id=d["id"])
-    except (TelegramAPIError, TimeoutError):
-        pass
+    if target != d["card"]:
+        await run(c, "UPDATE dialogs SET card=:card WHERE id=:id", card=target, id=d["id"])
+    if preview_id:
+        for previous in (d["card"], preview_id):
+            if previous and previous != target:
+                await clear_actions(bot, d["owner"], previous)
 
 
 async def save(c, d, version, document, attachment_id=None, manual=False):
