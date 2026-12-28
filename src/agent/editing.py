@@ -88,10 +88,10 @@ class Proposal(BaseModel, extra="forbid", strict=True):
         )
 
 
-def document_links(document: dict | None) -> set[str]:
+def document_links(document: dict | None, known: set[str] | None = None) -> set[str]:
     if not document:
         return set()
-    urls = set(links(plain(document)))
+    urls = set(links(plain(document), known))
     for node, _ in walk(document):
         for mark in node.get("marks", []):
             if mark["type"] == "link":

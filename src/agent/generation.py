@@ -331,8 +331,9 @@ async def generate(
                     else None
                 )
                 if used_web:
-                    citations = set(links(output.text)) | document_links(updated)
-                    if citations - sources - document_links(document):
+                    known = sources | document_links(document)
+                    citations = set(links(output.text, known)) | document_links(updated, known)
+                    if citations - known:
                         raise ModelRetry(
                             "Скопируй точный URL из прочитанного источника или убери недостоверную ссылку."
                         )

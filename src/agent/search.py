@@ -10,12 +10,15 @@ from .metering import record_openai_usage
 LINK = re.compile(r'https?://[^\s<>"«»]+', re.IGNORECASE)
 
 
-def _trim_url(url: str) -> str:
+def _trim_url(url: str, known: set[str] | None) -> str:
     # В адресе статьи скобки могут быть частью названия, а снаружи обрамлять ссылку.
     brackets = {")": "(", "]": "[", "}": "{"}
     extra = {end: url.count(end) - url.count(start) for end, start in brackets.items()}
     end = len(url)
     while end:
+        # Знак в конце адреса вроде /wiki/Yahoo! может быть частью точной ссылки.
+        if known and url[:end] in known:
+            break
         char = url[end - 1]
         if extra.get(char, 0) > 0:
             extra[char] -= 1
@@ -25,8 +28,8 @@ def _trim_url(url: str) -> str:
     return url[:end]
 
 
-def links(text: str) -> list[str]:
-    return list(dict.fromkeys(_trim_url(url) for url in LINK.findall(text)))
+def links(text: str, known: set[str] | None = None) -> list[str]:
+    return list(dict.fromkeys(_trim_url(url, known) for url in LINK.findall(text)))
 
 
 async def search(client: AsyncOpenAI, model: str, query: str, paid: Callable) -> list[str]:

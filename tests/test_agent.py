@@ -457,19 +457,22 @@ async def test_empty_web_search_rejects_invented_link_in_post(api):
     assert "URL" in str(requests[-1]["input"][-1])
 
 
-async def test_web_citation_with_parentheses_requires_no_retry(api, monkeypatch):
+@pytest.mark.parametrize("path", ["Nix_(package_manager)", "Yahoo!", "query?"])
+async def test_web_citation_with_punctuation_requires_no_retry(api, monkeypatch, path):
     run, replies, requests, _ = api
-    url = "https://example.org/wiki/Nix_(package_manager)"
+    url = f"https://example.org/wiki/{path}"
     monkeypatch.setattr("src.agent.generation.read_page", AsyncMock(return_value="Nix"))
     replies.extend(
         [
             response(tool("web_search", query="Nix")),
             citation(url),
             response(tool("page", url=url)),
-            response(tool("message", text=url)),
+            response(tool("draft", blocks=[url], text=f"Источник ({url}).")),
         ]
     )
-    assert (await run("Найди статью о Nix")).text == url
+    draft = await run("Найди статью и добавь ссылку в пост")
+    assert draft.text == f"Источник ({url})."
+    assert draft.document["content"] == [paragraph(url)]
     assert len(requests) == 4
 
 
