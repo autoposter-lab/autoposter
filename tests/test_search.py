@@ -1,3 +1,4 @@
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
@@ -7,7 +8,7 @@ import pytest
 from openai import AsyncOpenAI
 
 from src.db import one, rows, run
-from src.search import index, lookup
+from src.search import BATCH_SIZE, InvalidQuery, index, lookup
 
 
 @pytest.fixture
@@ -97,24 +98,24 @@ async def test_index_versions_and_caption(archive, vectors):
     paid, requests, calls = vectors
     await index(1, paid)
     await index(1, paid)
-    assert requests == [["С индексами поиск быстрее"], ["Индексы B-tree"]]
+    assert requests == [["С индексами поиск быстрее", "Индексы B-tree"]]
     assert calls[0][2] == {"input_tokens": 10, "output_tokens": 0}
     async with archive.begin() as c:
         await run(c, "UPDATE posts SET body='Подпись',version=version+1 WHERE message_id=3")
         await run(c, "UPDATE posts SET body=repeat('a',8192),version=version+1 WHERE message_id=2")
     await index(1, paid)
-    assert len(requests) == 4
-    assert [len(tokens) for tokens in requests[3]] == [8191, 1]
+    assert len(requests) == 3
+    assert [len(tokens) for tokens in requests[2]] == [8191, 1]
     async with archive.connect() as c:
         saved = await rows(c, "SELECT version,part FROM vectors ORDER BY post,part")
     assert [(row.version, row.part) for row in saved] == [(1, 0), (2, 0), (2, 1), (2, 0)]
 
 
 async def test_edited_while_embedding(archive, monkeypatch):
-    async def edit(text, paid):
+    async def edit(text, paid, **kwargs):
         async with archive.begin() as c:
             await run(c, "UPDATE posts SET version=version+1 WHERE owner=1")
-        return [[1.0] * 1536]
+        return [[1.0] * 1536 for _ in text]
 
     monkeypatch.setattr("src.search.embed", edit)
     await index(1, AsyncMock())
@@ -174,10 +175,10 @@ async def test_index_only_on_search(db, vectors):
     assert not calls and not requests
     result = await lookup(1, paid, query="Исправленный")
     assert not result["incomplete"] and 42 in [row["message_id"] for row in result["posts"]]
-    assert requests == [["Второй"], ["Исправленный"], ["Исправленный"]]
+    assert requests == [["Второй", "Исправленный"], ["Исправленный"]]
     result = await lookup(1, paid, query="Второй")
     assert result["posts"][0]["message_id"] == 43
-    assert len(requests) == 4
+    assert len(requests) == 3
 
 
 async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeypatch):
@@ -190,8 +191,8 @@ async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeyp
         )
     original = search.embed
 
-    async def revoke_after_response(text, paid):
-        result = await original(text, paid)
+    async def revoke_after_response(text, paid, **kwargs):
+        result = await original(text, paid, **kwargs)
         async with archive.begin() as c:
             await run(c, "UPDATE users SET active=false WHERE id=1")
         return result
@@ -202,3 +203,152 @@ async def test_revocation_during_index_stops_new_calls(archive, vectors, monkeyp
     assert len(vectors[1]) == 1
     async with archive.connect() as c:
         assert not await rows(c, "SELECT * FROM vectors")
+
+
+async def test_failed_update_keeps_semantic_matches(archive, vectors, monkeypatch):
+    from src import search
+
+    paid, requests, _ = vectors
+    await index(1, paid)
+    async with archive.begin() as c:
+        await run(c, "UPDATE posts SET version=version+1 WHERE message_id=2")
+
+    original = search.embed
+
+    async def fail_update(text, paid, **kwargs):
+        if text == "ускорение":
+            return await original(text, paid, **kwargs)
+        return []
+
+    monkeypatch.setattr(search, "embed", fail_update)
+    result = await lookup(1, paid, query="ускорение")
+    assert result["incomplete"]
+    assert [row["message_id"] for row in result["posts"]] == [1]
+    assert requests[-1] == ["ускорение"]
+
+
+async def test_search_during_import_uses_ready_vectors(archive, vectors):
+    paid, requests, _ = vectors
+    await index(1, paid)
+    async with archive.begin() as c:
+        await run(c, "UPDATE posts SET version=version+1 WHERE message_id=2")
+        await run(c, "INSERT INTO imports(owner,state) VALUES (1,'working')")
+
+    requests.clear()
+    result = await lookup(1, paid, query="ускорение")
+    assert requests == [["ускорение"]]
+    assert result["incomplete"]
+    assert [row["message_id"] for row in result["posts"]] == [1]
+
+
+async def test_clear_during_search_stops_sending_posts(archive, vectors, monkeypatch):
+    from src import search
+    from src.archive import clear
+
+    paid, requests, _ = vectors
+    async with archive.begin() as c:
+        await run(c, "UPDATE posts SET body=repeat('a',8192) WHERE message_id=2")
+    original = search.embed
+
+    async def clear_after_response(text, paid, **kwargs):
+        result = await original(text, paid, **kwargs)
+        async with archive.begin() as c:
+            await clear(c, {"id": 1})
+        return result
+
+    monkeypatch.setattr(search, "embed", clear_after_response)
+    result = await lookup(1, paid, query="ускорение")
+    assert len(requests) == 1
+    assert not result["posts"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": ""},
+        {"action": "missing"},
+        {"action": "read", "message_id": 2**63},
+        {"action": "recent", "start": "2026-02-31"},
+        {"query": "запрос", "start": "2026-02-01", "end": "2026-01-01"},
+    ],
+)
+async def test_invalid_query(arguments):
+    with pytest.raises(InvalidQuery):
+        await lookup(1, AsyncMock(), **arguments)
+
+
+async def test_search_and_import_do_not_embed_twice(archive, vectors, monkeypatch):
+    from src.archive import process_import
+
+    paid, requests, _ = vectors
+    started, resume, importing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def start_index(owner, paid):
+        importing.set()
+        await index(owner, paid)
+
+    monkeypatch.setattr("src.search.index", start_index)
+
+    @asynccontextmanager
+    async def pause(model, kind):
+        started.set()
+        await resume.wait()
+        async with paid(model, kind) as usage:
+            yield usage
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(lookup(1, pause, query="поиск"))
+        await started.wait()
+        concurrent = await lookup(1, paid, query="поиск")
+        assert concurrent["incomplete"] and concurrent["posts"]
+        async with archive.begin() as c:
+            job = await one(c, "INSERT INTO imports(owner) VALUES (1) RETURNING id")
+        tasks.create_task(process_import(job.id))
+        await importing.wait()
+        resume.set()
+
+    assert not first.result()["incomplete"]
+    assert requests == [["С индексами поиск быстрее", "Индексы B-tree"], ["поиск"]]
+
+
+async def test_budget_checked_for_every_batch(archive, vectors, monkeypatch):
+    from src.usage import LIMIT, Meter
+
+    monkeypatch.setattr("src.usage.settings.limit", 0.000001)
+    monkeypatch.setattr("src.usage.settings.prices", {"text-embedding-3-small": (1.0, 0.0)})
+    async with archive.begin() as c:
+        job = await one(
+            c, "INSERT INTO imports(owner,state,attempt) VALUES(1,'working',1) RETURNING id"
+        )
+        await run(
+            c,
+            """INSERT INTO posts(owner,channel,message_id,published,edited,body,links,media)
+            SELECT 1,-100111,100+i,now(),now(),'Запись '||i,'[]',false
+            FROM generate_series(1,:size) i""",
+            size=BATCH_SIZE,
+        )
+
+    with pytest.raises(ValueError, match=LIMIT) as error:
+        await index(1, Meter(1, "import", job.id, 1))
+    assert not isinstance(error.value, InvalidQuery)
+    assert [len(batch) for batch in vectors[1]] == [BATCH_SIZE]
+    async with archive.connect() as c:
+        assert len(await rows(c, "SELECT post FROM vectors")) == BATCH_SIZE
+
+
+async def test_clear_while_waiting_for_payment_check(archive, vectors):
+    from src.archive import clear
+
+    paid, requests, calls = vectors
+
+    @asynccontextmanager
+    async def clear_before_send(model, kind):
+        async with archive.begin() as c:
+            await clear(c, {"id": 1})
+        async with paid(model, kind) as usage:
+            yield usage
+
+    result = await lookup(1, clear_before_send, query="ускорение")
+    assert not result["posts"]
+    assert not requests
+    assert calls[0][2] == {"input_tokens": 0, "output_tokens": 0, "cost": 0}
