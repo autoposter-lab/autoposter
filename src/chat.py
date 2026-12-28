@@ -4,11 +4,12 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .access import admin, participant, reset
-from .cards import card, edit_action, paragraph, save
+from .cards import card, edit_action, save
 from .db import engine, one, run
 from .dialogs import dialog, name_topic, new_topic
 from .onboarding import greet
 from .queue import enqueue
+from .telegram_text import chat_links, manual_document
 from .usage import LIMIT, limited
 
 
@@ -91,14 +92,17 @@ async def receive(bot, update):
             await bot.send_message(owner, str(exc), message_thread_id=thread or None)
 
 
-async def save_manual(c, bot, d, text):
-    fresh = await save(c, d, d["version"], paragraph(text), manual=True)
-    await name_topic(c, bot, d, text)
+async def save_manual(c, bot, d, text, entities, skip=0):
+    document = manual_document(text, entities, skip)
+    fresh = await save(c, d, d["version"], document, manual=True)
+    await name_topic(c, bot, d, text[skip:])
     await card(c, bot, fresh)
 
 
 async def route(c, bot, d, message, action):
     owner, thread = d["owner"], d["thread"] or None
+    text = message.text or message.caption or ""
+    entities = (message.entities if message.text else message.caption_entities) or []
     if action in ("post", "/post"):
         if d["document"]:
             raise ValueError(
@@ -110,9 +114,9 @@ async def route(c, bot, d, message, action):
             d=d["id"],
         ):
             raise ValueError("Дождитесь ответа или откройте другую тему через /new.")
-        post_text = message.text[len(action) + 1 :] if action == "/post" else ""
-        if post_text.strip():
-            await save_manual(c, bot, d, post_text)
+        skip = len(action) + 1
+        if action == "/post" and text[skip:].strip():
+            await save_manual(c, bot, d, text, entities, skip)
             return
         await run(c, "UPDATE dialogs SET waiting='post' WHERE id=:id", id=d["id"])
         cancel = InlineKeyboardButton(text="Отмена", callback_data="/cancel")
@@ -141,26 +145,23 @@ async def route(c, bot, d, message, action):
             return
     if action:
         return
-    text = message.text or message.caption or ""
     if message.document or message.photo:
         from .files import store_file
 
         await store_file(c, bot, d, message)
     if d["waiting"] == "post" and text:
-        await save_manual(c, bot, d, text)
+        await save_manual(c, bot, d, text, entities)
         return
     if d["manual"] and text:
         raise ValueError(
             "Я сохранил только первое сообщение. Чтобы добавить продолжение, нажмите „Редактировать“. Если нужна моя помощь, нажмите „Доработать с ИИ“"
         )
-    from .agent import links
-
-    urls = links(text)
+    urls, only_links = chat_links(text, entities)
     for url in urls:
         await run(
             c, "INSERT INTO materials(dialog,name,mime) VALUES(:d,:url,'url')", d=d["id"], url=url
         )
-    if not text.strip() or (urls and text.strip() in urls):
+    if not text.strip() or only_links:
         if message.document or message.photo or urls:
             await receipt(c, bot, d)
         return

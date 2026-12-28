@@ -141,7 +141,11 @@ async def edit_action(c, bot, d, action):
     elif d["delete_token"] and action == f"erase:{d['delete_token']}" and d["document"]:
         await card(c, bot, await save(c, d, d["version"], None))
     elif action == f"ai:{key}" and d["manual"]:
-        await run(c, "UPDATE dialogs SET manual=false WHERE id=:id", id=d["id"])
+        await run(
+            c,
+            "UPDATE dialogs SET manual=false,waiting=NULL,preview=NULL,chosen=NULL WHERE id=:id",
+            id=d["id"],
+        )
         await card(c, bot, {**d, "manual": False})
         await bot.send_message(
             d["owner"], "Что изменить в посте?", message_thread_id=d["thread"] or None

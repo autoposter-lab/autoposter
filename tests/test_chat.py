@@ -315,3 +315,130 @@ async def test_cancel_delete(db, monkeypatch):
     await receive(bot, event(1, button=confirm.callback_data))
     async with db.connect() as c:
         assert (await one(c, "SELECT * FROM dialogs"))["document"] == d["document"]
+
+
+@pytest.mark.parametrize("source", ["inline", "message", "caption"])
+async def test_manual_telegram_formatting(db, monkeypatch, source):
+    from src.cards import plain
+    from src.rich import render
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    monkeypatch.setattr("src.files.store_file", AsyncMock())
+    await receive(bot, event(1, "/start"))
+    text = "🙂 См.\n\nсайт!"
+    url = "https://example.org/wiki/(A)"
+    prefix = "/post " if source == "inline" else ""
+    if not prefix:
+        await receive(bot, event(1, "/post"))
+    offset = len(prefix)
+    entities = [
+        {"type": "bold", "offset": offset + 3, "length": 9},
+        {"type": "italic", "offset": offset + 3, "length": 3},
+        {"type": "text_link", "offset": offset + 8, "length": 4, "url": url},
+        {"type": "text_link", "offset": offset + 12, "length": 1, "url": "tg://user?id=42"},
+    ]
+    if source == "caption":
+        file = {"file_id": "file", "file_unique_id": "file"}
+        update = event(1, caption=text, caption_entities=entities, document=file)
+    else:
+        update = event(1, prefix + text, entities=entities)
+    await receive(bot, update)
+    async with db.connect() as c:
+        d = await one(c, "SELECT * FROM dialogs")
+        assert plain(d["document"]) == text
+        first, blank, last = d["document"]["content"]
+        assert first["content"][1]["marks"] == [{"type": "bold"}, {"type": "italic"}]
+        assert not blank.get("content")
+        assert last["content"][0]["marks"] == [
+            {"type": "bold"},
+            {"type": "link", "attrs": {"href": url}},
+        ]
+        assert last["content"][1] == {"type": "text", "text": "!"}
+        assert len((await render(c, d)).blocks or []) == 3
+        assert not await one(c, "SELECT id FROM jobs")
+        assert not await one(c, "SELECT id FROM materials")
+
+
+async def test_telegram_links_and_caption_task(db, monkeypatch):
+    from src.db import rows
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    monkeypatch.setattr("src.files.store_file", AsyncMock())
+    await receive(bot, event(1, "/start"))
+    visible = "https://example.org/wiki/(A)"
+    hidden = "https://example.org/page?"
+    await receive(
+        bot, event(1, visible, entities=[{"type": "url", "offset": 0, "length": len(visible)}])
+    )
+    link = {"type": "text_link", "offset": 0, "length": 4, "url": hidden}
+    await receive(bot, event(1, "сайт", entities=[link]))
+    async with db.connect() as c:
+        assert not await one(c, "SELECT id FROM jobs")
+        assert [r["name"] for r in await rows(c, "SELECT name FROM materials ORDER BY id")] == [
+            visible,
+            hidden,
+        ]
+
+    prompt = "🙂 Сравни сайт и https://example.org/info"
+    file = {"file_id": "file", "file_unique_id": "file"}
+    await receive(
+        bot, event(1, document=file, caption=prompt, caption_entities=[dict(link, offset=10)])
+    )
+    async with db.connect() as c:
+        job = await one(c, "SELECT * FROM jobs")
+        assert job["prompt"] == prompt
+        urls = await rows(c, "SELECT name FROM materials WHERE id<=:n ORDER BY id", n=job["cutoff"])
+        assert [r["name"] for r in urls] == [visible, hidden, hidden, "https://example.org/info"]
+
+
+async def test_ai_edit_exits_time_selection(db, monkeypatch):
+    from src.db import run
+
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 33
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    await receive(bot, event(1, "/post Пост"))
+    async with db.begin() as c:
+        await run(c, "UPDATE dialogs SET waiting='date',preview='1.date.token',chosen=now()")
+        d = await one(c, "SELECT * FROM dialogs")
+    await receive(bot, event(1, button=f"ai:{d['id']}:1"))
+    await receive(bot, event(1, "Сократи"))
+    async with db.connect() as c:
+        d = await one(c, "SELECT * FROM dialogs")
+        assert d["waiting"] is d["preview"] is d["chosen"] is None
+        assert (await one(c, "SELECT prompt FROM jobs"))["prompt"] == "Сократи"
+
+
+def test_mixed_link_sources_preserve_order_and_visible_text():
+    from aiogram.types import MessageEntity
+
+    from src.cards import plain
+    from src.telegram_text import chat_links, manual_document
+
+    first = "https://example.net"
+    site = "example.org"
+    text = f"{first}\n{site}"
+    entities = [MessageEntity(type="url", offset=len(first) + 1, length=len(site))]
+    assert chat_links(text, entities) == ([first, "https://example.org"], True)
+    document = manual_document(text, entities)
+    assert plain(document) == text
+    assert document["content"][1]["content"][0]["marks"] == [
+        {"type": "link", "attrs": {"href": "https://example.org"}}
+    ]
+
+
+@pytest.mark.parametrize("value", ["ftp://host/file", "tg://user?id=1", "mailto:test@example.org"])
+def test_non_web_entities_are_plain_text(value):
+    from aiogram.types import MessageEntity
+
+    from src.cards import paragraph
+    from src.telegram_text import chat_links, manual_document
+
+    entities = [MessageEntity(type="url", offset=0, length=len(value))]
+    assert manual_document(value, entities) == paragraph(value)
+    assert chat_links(value, entities) == ([], False)
