@@ -57,8 +57,6 @@ async def session(request: Request, response: Response):
             raise denied
         if not user["started"]:
             raise HTTPException(403, DESCRIPTION + "\nВведите /start.")
-        # После сброса или повторной выдачи доступа старые локальные копии не предлагаем.
-        response.headers["X-Editor-Account"] = f"{user['id']}:{user['valid_after']}"
         try:
             yield Session(c, user, request.app.state.bot)
         except ValueError as exc:

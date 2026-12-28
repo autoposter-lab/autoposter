@@ -1,24 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Button } from '@telegram-apps/telegram-ui'
 import { ArrowLeft } from 'lucide-react'
-import { api, goToChat, ApiError, editorAccount, sameContent, saveEdit, type Post } from './api'
+import { api, goToChat, ApiError, sameContent, saveEdit, type Post } from './api'
 import { AttachmentImage, ImagePicker } from './Images'
 import { Toolbar } from './Toolbar'
 import { DocumentPicker } from './DocumentPicker'
-import { Backup, Restore } from './Recovery'
 
 type Props = { initial?: Post, back: () => void }
 
 export default function Editor({ initial, back }: Props) {
   const [post, setPost] = useState(initial)
   const [attachment, setAttachment] = useState(initial?.attachment_id ?? null)
-  const [requestId, setRequestId] = useState<string>(() => crypto.randomUUID())
-  const [account] = useState(editorAccount)
-  const storageKey = account && `post:${account}:${post?.id ?? 'new'}`
-  const restored = useRef<string>()
+  const [requestId] = useState(() => crypto.randomUUID())
   const [dirty, setDirty] = useState(false)
   const locked = post?.locked
   const editor = useEditor({
@@ -63,14 +59,6 @@ export default function Editor({ initial, back }: Props) {
       // После потери ответа сервер мог уже принять первый вариант текста.
       const changed = !post && editor && !sameContent(saved, editor.getJSON(), attachment)
       setDirty(Boolean(changed))
-      if (restored.current && !changed) {
-        try {
-          localStorage.removeItem(restored.current)
-        } catch {
-          // Сервер уже подтвердил сохранение, даже если локальное хранилище недоступно.
-        }
-        restored.current = undefined
-      }
     },
     onSettled: saved => editor?.setEditable(!saved?.locked, false),
   })
@@ -89,15 +77,6 @@ export default function Editor({ initial, back }: Props) {
       }}>Сохранить</Button>}
     </header>
     <h1>Редактор</h1>
-    {storageKey && !dirty && !locked && !pending &&
-      <Restore storageKey={storageKey} editor={editor} version={post?.version ?? 0}
-        restore={copy => {
-          editor.commands.setContent(copy.document)
-          setAttachment(copy.attachment)
-          setRequestId(copy.requestId)
-          restored.current = storageKey
-          setDirty(true)
-        }} />}
     {post && !dirty && <>
       {post.status === 'draft' && !locked && <button disabled={pending} onClick={() => {
         editor.setEditable(false, false)
@@ -112,14 +91,12 @@ export default function Editor({ initial, back }: Props) {
     {save.isSuccess && dirty && <p>Есть несохранённые изменения</p>}
     {save.error && <div role="alert">
       {save.error instanceof ApiError && save.error.status === 0 && 'Сохранение не подтверждено. '}
-      {save.error.message}
+      {save.error instanceof ApiError && save.error.status === 401
+        ? 'Скопируйте текст и откройте приложение заново через Telegram.'
+        : save.error.message}
       {save.error instanceof ApiError && save.error.status === 409 &&
         <p>Скопируйте свой текст, затем откройте пост заново.</p>}
     </div>}
-    {save.error instanceof ApiError && save.error.status === 401 &&
-      <Backup storageKey={storageKey} existing={!!post} copy={() => ({
-        document: editor.getJSON(), attachment, version: post?.version ?? 0, requestId,
-      })} />}
     <section className="editor">
       {!locked && !pending && <Toolbar editor={editor} />}
       <EditorContent editor={editor} />

@@ -19,9 +19,6 @@ declare global {
 
 export const loginHint = 'Откройте приложение заново через Telegram.'
 
-// Идентификатор приходит только после проверки данных запуска Telegram на сервере.
-export let editorAccount: string | null = null
-
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message)
@@ -44,9 +41,6 @@ async function request(path: string, method = 'GET', body?: unknown) {
       const error = await response.json().catch(() => null)
       const reason = typeof error?.detail === 'string' ? error.detail : 'Ошибка сервера.'
       throw new ApiError(response.status, response.status === 401 ? loginHint : reason)
-    }
-    if (method === 'GET' && path.startsWith('/posts')) {
-      editorAccount = response.headers.get('X-Editor-Account')
     }
     return response
   } catch (error) {

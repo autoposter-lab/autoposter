@@ -70,7 +70,6 @@ async def test_login(web, db):
     result = await client.get(f"/api/posts/{post_id}")
     assert result.json()["document"] == paragraph("Первый пост")
     assert result.headers["cache-control"] == "no-store"
-    assert result.headers["x-editor-account"] == "1:0"
     assert (await client.get("/api/posts")).json()[0]["dialog_url"] == "https://t.me/test_bot/77"
 
     client.headers["Authorization"] = signed(2)
