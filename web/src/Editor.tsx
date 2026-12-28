@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { EditorContent, useEditor } from '@tiptap/react'
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Button } from '@telegram-apps/telegram-ui'
 import { ArrowLeft } from 'lucide-react'
-import { api, goToChat, ApiError, sameContent, saveEdit, type Post } from './api'
+import { api, goToChat, ApiError, saveEdit, type Post } from './api'
 import { AttachmentImage, ImagePicker } from './Images'
 import { Toolbar } from './Toolbar'
 import { DocumentPicker } from './DocumentPicker'
@@ -15,7 +15,6 @@ export default function Editor({ initial, back }: Props) {
   const [post, setPost] = useState(initial)
   const [attachment, setAttachment] = useState(initial?.attachment_id ?? null)
   const [requestId] = useState(() => crypto.randomUUID())
-  const [dirty, setDirty] = useState(false)
   const locked = post?.locked
   const editor = useEditor({
     content: initial?.document,
@@ -29,8 +28,14 @@ export default function Editor({ initial, back }: Props) {
       }),
     ],
     editorProps: { attributes: { role: 'textbox', 'aria-label': 'Текст поста' } },
-    onUpdate: () => setDirty(true),
   })
+  // Tiptap добавляет значения атрибутов по умолчанию, которых может не быть в ответе сервера.
+  const savedDoc = useMemo(() => post && editor?.schema.nodeFromJSON(post.document), [editor, post])
+  const documentChanged = useEditorState({
+    editor,
+    selector: ({ editor }) => editor && (savedDoc ? !editor.state.doc.eq(savedDoc) : !editor.isEmpty),
+  })
+  const dirty = documentChanged || attachment !== (post?.attachment_id ?? null)
 
   useEffect(() => {
     if (!dirty) return
@@ -54,12 +59,7 @@ export default function Editor({ initial, back }: Props) {
         ? saveEdit(post, document, attachment)
         : api<Post>('/posts', 'POST', { request_id: requestId, document })
     },
-    onSuccess: saved => {
-      setPost(saved)
-      // После потери ответа сервер мог уже принять первый вариант текста.
-      const changed = !post && editor && !sameContent(saved, editor.getJSON(), attachment)
-      setDirty(Boolean(changed))
-    },
+    onSuccess: setPost,
     onSettled: saved => editor?.setEditable(!saved?.locked, false),
   })
 
@@ -86,7 +86,9 @@ export default function Editor({ initial, back }: Props) {
       <button onClick={() => goToChat(post.dialog_url)}>Открыть диалог</button>
       <p>Если переход не сработал, откройте у бота тему «{post.topic}».</p>
     </>}
-    {locked && <p>Чтобы изменить пост, сначала отмените публикацию.</p>}
+    {locked && <p>{post.release_id
+      ? 'Чтобы изменить пост, сначала отмените публикацию.'
+      : 'Отправка началась. Дождитесь результата в чате.'}</p>}
     {save.isSuccess && !dirty && <p role="status">Пост сохранён</p>}
     {save.isSuccess && dirty && <p>Есть несохранённые изменения</p>}
     {save.error && <div role="alert">
@@ -103,7 +105,7 @@ export default function Editor({ initial, back }: Props) {
     </section>
     {post && !locked && !pending && <ImagePicker editor={editor} files={post.files} />}
     {post && <DocumentPicker files={post.files} selected={attachment} readOnly={locked || pending}
-      change={id => { setAttachment(id); setDirty(true) }} />}
+      change={setAttachment} />}
     {post && <p>В канал попадут только вставленные изображения и выбранный документ. Вместе до 50 вложений.</p>}
     {!post && <p>Сначала сохраните черновик. Потом отправьте файлы в чат этого поста, и они появятся здесь</p>}
   </>

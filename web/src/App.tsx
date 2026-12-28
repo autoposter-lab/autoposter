@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { AppRoot, Spinner } from '@telegram-apps/telegram-ui'
 import { ArrowLeft, Radio } from 'lucide-react'
-import { api, loginHint, type Post } from './api'
+import { api, loginHint, type Post, type PostSummary } from './api'
 import { Posts } from './Posts'
 import { Channel } from './Channel'
 import { Calendar } from './Calendar'
@@ -19,15 +19,23 @@ function Draft({ id, back }: { id: number, back: () => void }) {
   </>
 }
 
-function Home({ open }: { open: (id: number | 'new') => void }) {
-  const [channel, select] = useState(false)
+function Home() {
+  const [page, open] = useState<number | 'new' | 'channel'>(() => Number(new URLSearchParams(location.search).get('post')))
+  const [status, select] = useState<PostSummary['status']>('draft')
+  const back = () => open(0)
+  if (page === 'new') return <Editor back={back} />
+  if (page === 'channel') return <>
+    <button onClick={back}><ArrowLeft />Мои посты</button>
+    <Channel />
+  </>
+  if (page) return <Draft id={page} back={back} />
+
   return <>
-    {channel ? <button onClick={() => select(false)}><ArrowLeft />Мои посты</button> :
-      <header>
-        <h1>Мои посты</h1>
-        <button onClick={() => select(true)}><Radio />Мой канал</button>
-      </header>}
-    {channel ? <Channel /> : <Posts open={open} />}
+    <header>
+      <h1>Мои посты</h1>
+      <button onClick={() => open('channel')}><Radio />Мой канал</button>
+    </header>
+    <Posts key={status} status={status} select={select} open={open} />
   </>
 }
 
@@ -39,14 +47,12 @@ export function App() {
     },
   }))
   const calendar = new URLSearchParams(location.search).get('calendar')
-  const [id, open] = useState<number | 'new'>(() => Number(new URLSearchParams(location.search).get('post')))
   return <AppRoot>
     <QueryClientProvider client={client}>
       <main><Suspense fallback={<Spinner size="m" />}>
         {!window.Telegram?.WebApp.initData ? <p role="alert">{loginHint}</p>
           : calendar ? <Calendar token={calendar} />
-          : id === 'new' ? <Editor back={() => open(0)} />
-          : id ? <Draft id={id} back={() => open(0)} /> : <Home open={open} />}
+          : <Home />}
       </Suspense></main>
     </QueryClientProvider>
   </AppRoot>

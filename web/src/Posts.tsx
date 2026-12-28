@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Button, Spinner } from '@telegram-apps/telegram-ui'
 import { CalendarClock, ChevronRight, FilePenLine, MessageCircle, Plus, Send } from 'lucide-react'
@@ -16,8 +15,13 @@ const empty = {
   published: 'Нет опубликованных постов',
 }
 
-export function Posts({ open }: { open: (id: number | 'new') => void }) {
-  const [status, select] = useState<PostSummary['status']>('draft')
+type Props = {
+  status: PostSummary['status']
+  select: (status: PostSummary['status']) => void
+  open: (id: number | 'new') => void
+}
+
+export function Posts({ status, select, open }: Props) {
   const posts = useQuery({ queryKey: ['posts', status], queryFn: () => api<PostSummary[]>('/posts?status=' + status) })
   const cancel = useMutation({
     mutationFn: (id: number) => api('/releases/' + id + '/cancel', 'POST'),
@@ -25,7 +29,6 @@ export function Posts({ open }: { open: (id: number | 'new') => void }) {
   })
   const preview = useMutation({
     mutationFn: (id: number) => api<{dialog_url: string}>('/posts/' + id + '/preview', 'POST'),
-    onSuccess: result => goToChat(result.dialog_url),
   })
 
   return <>
@@ -51,7 +54,10 @@ export function Posts({ open }: { open: (id: number | 'new') => void }) {
       </button>
       {status === 'draft' &&
         <button onClick={() => goToChat(post.dialog_url)}><MessageCircle />Открыть диалог</button>}
-      {status === 'published' && <button disabled={preview.isPending} onClick={() => preview.mutate(post.id)}>
+      {status === 'published' && <button disabled={preview.isPending} onClick={() => preview.mutate(post.id, {
+        // После ухода из списка ответ не должен закрыть другое окно Mini App.
+        onSuccess: result => goToChat(result.dialog_url),
+      })}>
         <Send />Опубликовать снова
       </button>}
       {status === 'scheduled' && <>

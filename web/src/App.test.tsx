@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App } from './App'
 import { loginHint } from './api'
 
@@ -77,6 +77,47 @@ it('сохраняет тот же идентификатор при повто�
   })
 })
 
+it('после отмены правок и удаления документа снова открывает предпросмотр без сохранения', async () => {
+  history.replaceState(null, '', '/?post=8')
+  const files = [{ id: 33, image: false, name: 'Отчёт.pdf' }]
+  // Tiptap добавляет языку блока кода значение по умолчанию.
+  const document = { type: 'doc', content: [{ ...example.document.content[0], type: 'codeBlock' }] }
+  server.mockResolvedValueOnce(Response.json({ ...example, files, document }))
+  vi.stubGlobal('confirm', vi.fn(() => false))
+  render(<App />)
+  await screen.findByText('Предпросмотр в чате')
+  const save = await typeText('Новый текст')
+  fireEvent.click(screen.getByText('Прикрепить документ'))
+  fireEvent.click(screen.getByText('Отчёт.pdf'))
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'z', ctrlKey: true })
+  await screen.findByText('Введение')
+  expect(save.disabled).toBe(false)
+  fireEvent.click(screen.getByText('Убрать документ'))
+  await screen.findByText('Предпросмотр в чате')
+  expect(save.disabled).toBe(true)
+  fireEvent.click(screen.getByText('Мои посты'))
+  expect(window.confirm).not.toHaveBeenCalled()
+})
+
+it('после потери ответа на создание сравнивает правки с текстом, который сохранил сервер', async () => {
+  server.mockResolvedValueOnce(Response.json([])).mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(Response.json(example))
+  render(<App />)
+  await screen.findByText('Черновиков пока нет')
+  fireEvent.click(screen.getByText('Создать пост'))
+  fireEvent.click(await typeText('Введение'))
+  await screen.findByText(/Сохранение не подтверждено/)
+  const save = await typeText('Вторая версия')
+  fireEvent.click(save)
+  await screen.findByText('Есть несохранённые изменения')
+  expect(screen.getByRole('textbox').textContent).toBe('Вторая версия')
+  const box = screen.getByRole('textbox')
+  box.textContent = 'Введение'
+  fireEvent.input(box)
+  await screen.findByText('Предпросмотр в чате')
+  expect(save.disabled).toBe(true)
+})
+
 it('оставляет ручные правки при конфликте версий и предупреждает при выходе', async () => {
   history.replaceState(null, '', '/?post=8')
   server.mockResolvedValueOnce(Response.json(example))
@@ -97,13 +138,16 @@ it('после потери ответа PUT сверяет версию, тек
   history.replaceState(null, '', '/?post=8')
   const document = { content: [{ content: [{ text: 'Правка', type: 'text' }], type: 'paragraph' }], type: 'doc' }
   server.mockResolvedValueOnce(Response.json(example))
-    .mockRejectedValueOnce(new TypeError())
+    .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
     .mockResolvedValueOnce(Response.json({}, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ ...example, document, version: 4 }))
   render(<App />)
   const save = await typeText('Правка')
   fireEvent.click(save)
   await screen.findByText(/Сохранение не подтверждено/)
+  expect(screen.getByRole('textbox').textContent).toBe('Правка')
+  expect(save.disabled).toBe(false)
+  expect(server).toHaveBeenCalledTimes(2)
   fireEvent.click(save)
   await screen.findByText('Пост сохранён')
   expect(server.mock.calls.map(([, options]) => options.method)).toEqual(['GET', 'PUT', 'PUT', 'GET'])
@@ -184,6 +228,26 @@ it('при утрате прав подключённого канала пре�
   expect(screen.queryByText(/Подключить канал|сохраняет автоматически/)).toBeNull()
 })
 
+it('после начала отправки поясняет, что нужно дождаться результата, и сохраняет фильтр', async () => {
+  const post = { ...example, status: 'scheduled', locked: true, release_id: null }
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json([post]))
+    .mockResolvedValueOnce(Response.json(post)).mockResolvedValueOnce(Response.json([post]))
+    .mockResolvedValueOnce(Response.json({ name: null })).mockResolvedValueOnce(Response.json([post]))
+  render(<App />)
+  fireEvent.click(screen.getByText('Запланированные'))
+  fireEvent.click(await screen.findByText(post.title))
+  await screen.findByText('Отправка началась. Дождитесь результата в чате.')
+  expect(screen.queryByText(/отмените публикацию/)).toBeNull()
+  fireEvent.click(screen.getByText('Мои посты'))
+  await screen.findByText(post.title)
+  expect(screen.getByText('Запланированные').getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(screen.getByText('Мой канал'))
+  await screen.findByText('Канал не выбран')
+  fireEvent.click(screen.getByText('Мои посты'))
+  await screen.findByText(post.title)
+  expect(server.mock.lastCall?.[0]).toBe('/api/posts?status=scheduled')
+})
+
 it('даёт отменить публикацию по номеру выпуска', async () => {
   const scheduled = { ...example, scheduled_at: '2027-01-03T18:00', timezone: 'UTC', release_id: 12 }
   server.mockResolvedValueOnce(Response.json([]))
@@ -207,6 +271,22 @@ it('для повторной публикации запрашивает пре
   fireEvent.click(await screen.findByText('Опубликовать снова'))
   await waitFor(() => expect(window.Telegram?.WebApp.openTelegramLink).toHaveBeenCalledWith(example.dialog_url))
   expect(server.mock.calls[2][0]).toBe('/api/posts/8/preview')
+})
+
+it.each(['редактор', 'черновики'])('не переходит в чат по позднему ответу после перехода в %s', async target => {
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json([example]))
+    .mockReturnValueOnce(pending).mockResolvedValueOnce(Response.json(target === 'редактор' ? example : []))
+  render(<App />)
+  fireEvent.click(screen.getByText('Опубликованные'))
+  fireEvent.click(await screen.findByText('Опубликовать снова'))
+  await waitFor(() => expect(server).toHaveBeenCalledTimes(3))
+  fireEvent.click(screen.getByText(target === 'редактор' ? example.title : 'Черновики'))
+  await screen.findByText(target === 'редактор' ? 'Редактор' : 'Черновиков пока нет')
+  await act(async () => finish(Response.json({ dialog_url: example.dialog_url })))
+  expect(window.Telegram?.WebApp.openTelegramLink).not.toHaveBeenCalled()
+  expect(window.Telegram?.WebApp.close).not.toHaveBeenCalled()
 })
 
 it('в календаре использует время бота, учитывает полночь и отклонение после /cancel', async () => {
