@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .cards import card, dialog_url, plain
 from .config import settings
 from .db import engine, one, run
+from .files import validate_files
 from .onboarding import web
 from .queue import enqueue
 from .rich import render
@@ -236,7 +237,7 @@ async def confirm(c, bot, d):
     if not user["connected"]:
         raise ValueError("Подключите канал заново.")
     await rights(bot, d["owner"], user["channel"])
-    await render(c, d)
+    await validate_files(c, d["id"], d["document"], d["attachment_id"])
     if d["chosen"] and d["chosen"] <= now():
         await ask_time(c, bot, d)
         return

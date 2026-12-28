@@ -437,7 +437,10 @@ async def test_moved_image_and_missing_file(db, bot, dialog, monkeypatch):
 
 
 async def test_selected_pdf_only(db, bot, dialog, monkeypatch):
-    monkeypatch.setattr("src.files.get", lambda key: key.encode())
+    from unittest.mock import Mock
+
+    read = Mock(side_effect=lambda key: key.encode())
+    monkeypatch.setattr("src.files.get", read)
     async with db.begin() as c:
         doc = await illustrated(c, dialog)
         private = await material(c, dialog, "private.pdf", "application/pdf")
@@ -449,6 +452,7 @@ async def test_selected_pdf_only(db, bot, dialog, monkeypatch):
         token = (await load(c, dialog))["preview"]
         await press(c, bot, dialog, f"now:{token}")
         release = await one(c, "SELECT * FROM releases")
+        assert read.call_count == 3
 
     bot.send_rich_message.return_value = types.Message.model_validate(
         {
@@ -460,6 +464,7 @@ async def test_selected_pdf_only(db, bot, dialog, monkeypatch):
     )
     await pub.deliver(bot, release["id"])
     view, sent = bot.send_rich_message.await_args_list
+    assert read.call_count == 6
     assert "reply_markup" not in sent.kwargs
     for call in (view, sent):
         blocks = call.kwargs["rich_message"].blocks
@@ -523,3 +528,17 @@ async def test_archive_failure_keeps_success_and_message_number(db, bot, dialog,
     async with db.connect() as c:
         row = await one(c, "SELECT * FROM releases")
         assert row["state"] == "sent" and row["message_id"] == 77
+
+
+async def test_confirm_rejects_removed_document(db, bot, dialog, monkeypatch):
+    monkeypatch.setattr("src.files.get", lambda key: key.encode())
+    async with db.begin() as c:
+        attachment = await material(c, dialog, "public.pdf", "application/pdf")
+        d = await save(c, await load(c, dialog), 0, paragraph("Текст"), attachment)
+        await select(c, bot, dialog)
+        await pub.preview(c, bot, d)
+        token = (await load(c, dialog))["preview"]
+        await run(c, "DELETE FROM materials WHERE id=:id", id=attachment)
+        with pytest.raises(ValueError, match="документ"):
+            await press(c, bot, dialog, f"now:{token}")
+        assert not await one(c, "SELECT id FROM releases")
