@@ -88,7 +88,8 @@ page в blocks без изменений. Если автор просит бе�
 В documents есть только список файлов. Для работы по документу открой его через
 read_file по id. Если нужна следующая часть, используй page и offset из ответа.
 Не делай выводов по непрочитанным страницам. Для анализа графика вызови image
-с его номером из images. Назови файл. Если не видна подпись оси, опиши видимое
+с id из images. Для картинки в посте этот id равен attrs.attachmentId блока,
+а не номеру блока. Назови файл. Если не видна подпись оси, опиши видимое
 и попроси уточнить подпись, не угадывай числа.
 Каждый номер блока attachmentImage из current_blocks верни ровно один раз.
 Состав вложений выбирает автор в редакторе. По просьбе перенести иллюстрацию
@@ -196,7 +197,7 @@ async def generate(
         ):
             files = await materials()
             documents = [f for f in files if not f["mime"].startswith("image/")]
-            images = [f for f in files if f["mime"].startswith("image/")]
+            images = {f["id"]: f for f in files if f["mime"].startswith("image/")}
             sources = set(urls)
             allowed = list(dict.fromkeys([*urls, *history.sources]))
             found_urls: list[str] = []
@@ -267,13 +268,13 @@ async def generate(
             agent.tool_plain(sequential=True)(document_tool(documents, load_material, sources))
 
             @agent.tool_plain(sequential=True)
-            async def image(number: int) -> ToolReturn | str:
-                """Посмотри изображение по номеру из images."""
-                if not 1 <= number <= len(images):
-                    return "Укажи существующий номер из images."
-                file = images[number - 1]
+            async def image(file_id: int) -> ToolReturn | str:
+                """Посмотри изображение по id из images или attachmentId из поста."""
+                file = images.get(file_id)
+                if not file:
+                    return "Укажи id из images."
                 try:
-                    contents = await load_material(file["id"])
+                    contents = await load_material(file_id)
                 except ValueError as exc:
                     return str(exc)
                 # Luna получает картинку отдельной частью сообщения, а в результате инструмента имя.
@@ -326,7 +327,7 @@ async def generate(
 
             task = {
                 "documents": documents,
-                "images": dict(enumerate((f["name"] for f in images), 1)),
+                "images": list(images.values()),
                 "links": urls,
                 **(blocks(document) if history.document_changed else {}),
                 "task": prompt,

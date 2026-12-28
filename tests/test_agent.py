@@ -565,7 +565,7 @@ async def test_image_analysis(api, mime, description):
     materials = AsyncMock(return_value=[{"id": 1, "name": "График", "mime": mime}])
     replies.extend(
         [
-            response(tool("image", number=1)),
+            response(tool("image", file_id=1)),
             response(tool("message", text=description)),
         ]
     )
@@ -584,10 +584,34 @@ async def test_image_analysis(api, mime, description):
 async def test_image_failure_never_uses_another_provider(api):
     run, replies, requests, _ = api
     materials = AsyncMock(return_value=[{"id": 1, "name": "График", "mime": "image/png"}])
-    replies.extend([response(tool("image", number=1)), httpx2.Response(503)])
+    replies.extend([response(tool("image", file_id=1)), httpx2.Response(503)])
     with pytest.raises(ValueError, match="Модель недоступна"):
         await run("Опиши график", materials=materials)
     assert len(requests) == 2
+
+
+async def test_image_uses_attachment_id_even_with_duplicate_filenames(api, illustrated):
+    run, replies, requests, _ = api
+    files = [{"id": i, "name": "Фото.jpg", "mime": "image/jpeg"} for i in (101, 202, 303)]
+    load = AsyncMock(return_value=b"chart")
+    replies.extend(
+        [
+            response(tool("image", file_id=2)),
+            response(tool("image", file_id=202)),
+            response(tool("message", text="Второй график")),
+        ]
+    )
+    await run(
+        "Что на втором графике в посте?",
+        document=illustrated,
+        materials=AsyncMock(return_value=files),
+        load_material=load,
+    )
+    task = json.loads(requests[0]["input"][-1]["content"])
+    assert task["images"] == files
+    file_id = task["current_blocks"]["3"]["attrs"]["attachmentId"]
+    load.assert_awaited_once_with(file_id)
+    assert "images" in str(requests[1]["input"][-1])
 
 
 @pytest.fixture
