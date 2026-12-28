@@ -199,15 +199,16 @@ async def edit(s: Authorized, post_id: int, data: EditPost):
 @router.get("/channel")
 async def channel(s: Authorized):
     connected = s.user["connected"] is not None
+    can_publish = connected
     if connected:
         try:
             await publishing.rights(s.bot, s.owner, s.user["channel"])
         except ValueError:
-            connected = False
+            can_publish = False
     return {
         "name": s.user["name"],
         "connected": connected,
-        "can_publish": connected,
+        "can_publish": can_publish,
         **await archive.status(s.c, s.owner),
     }
 
@@ -254,9 +255,9 @@ async def export_file(request: Request) -> bytes:
     return bytes(data)
 
 
-@router.post("/archive/inspect")
-async def inspect_archive(s: Authorized, request: Request):
-    return {"name": archive.inspect(await export_file(request), s.user)}
+@router.get("/archive")
+async def archive_status(s: Authorized):
+    return await archive.status(s.c, s.owner)
 
 
 @router.post("/archive")

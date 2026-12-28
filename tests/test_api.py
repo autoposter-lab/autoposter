@@ -141,7 +141,8 @@ async def test_channel_rights(web, db):
     bot.get_chat_member.return_value.status = "creator"
     assert (await client.get("/api/channel")).json()["can_publish"]
     bot.get_chat_member.return_value.status = "left"
-    assert not (await client.get("/api/channel")).json()["can_publish"]
+    channel = (await client.get("/api/channel")).json()
+    assert channel["connected"] and not channel["can_publish"]
 
 
 async def test_filters_cancel_and_republish(web, db, monkeypatch):
@@ -205,9 +206,8 @@ async def test_calendar_confirmation(web, db):
 
 async def test_archive_check(web, db, monkeypatch):
     client, _, _ = web
-    url = "/api/archive/inspect"
+    url = "/api/archive"
     data = {"name": "История", "type": "public_channel", "id": 123, "messages": []}
-    assert (await client.post(url, json=data)).json() == {"name": "История"}
     assert (await client.post(url, content=b"{")).status_code == 422
     assert "всего аккаунта" in (await client.post(url, json={"chats": []})).json()["detail"]
     assert (await client.post("/api/archive", json=data)).status_code == 200
@@ -220,7 +220,7 @@ async def test_archive_check(web, db, monkeypatch):
 
 
 async def test_archive_status_and_clear(web, db):
-    client, _, _ = web
+    client, bot, _ = web
     data = {
         "name": "История",
         "type": "public_channel",
@@ -230,7 +230,17 @@ async def test_archive_status_and_clear(web, db):
     assert (await client.post("/api/archive", json=data)).status_code == 200
     channel = (await client.get("/api/channel")).json()
     assert channel["name"] == "История" and channel["importing"] and channel["skipped"] == 1
+    async with db.begin() as c:
+        await run(c, "UPDATE users SET connected=now() WHERE id=1")
+    for _ in range(2):
+        state = (await client.get("/api/archive")).json()
+        assert state["importing"] and state["count"] == 1 and state["skipped"] == 1
+    assert (await client.get("/api/archive", headers={"Authorization": signed(2)})).json()[
+        "count"
+    ] == 0
+    bot.get_chat_member.assert_not_called()
     assert (await client.delete("/api/archive")).status_code == 200
+    assert not (await client.get("/api/archive")).json()["importing"]
     channel = (await client.get("/api/channel")).json()
     assert channel["name"] == "История" and not channel["importing"]
     async with db.begin() as c:

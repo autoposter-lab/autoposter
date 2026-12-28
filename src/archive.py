@@ -47,10 +47,6 @@ def export(data, user):
     return channel, raw
 
 
-def inspect(data, user):
-    return export(data, user)[1]["name"]
-
-
 async def start_import(c, user, data):
     channel, raw = export(data, user)
     owner = user["id"]

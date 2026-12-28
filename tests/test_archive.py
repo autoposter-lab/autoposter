@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram.types import Message, Update
 
-from src.archive import clear, inspect, process_import, sent, start_import, status
+from src.archive import clear, process_import, sent, start_import, status
 from src.chat import receive
 from src.db import one, rows, run
 
@@ -25,13 +25,12 @@ async def load(c, user, data):
     return (await one(c, "SELECT max(id) i FROM imports"))["i"]
 
 
-async def test_inspect(db):
+async def test_empty_or_invalid_export_cannot_bind_channel(db):
     async with db.begin() as c:
         u = await author(c)
-        assert inspect(json.dumps(sample()).encode(), u) == "Пример"
         for raw in (b"{", b'{"chats":{}}', b"[]"):
             with pytest.raises(ValueError):
-                inspect(raw, u)
+                await start_import(c, u, raw)
         await load(c, u, {**sample(), "messages": []})
         assert (await one(c, "SELECT channel FROM users"))["channel"] is None
         assert (await status(c, 1))["saved"] == 0

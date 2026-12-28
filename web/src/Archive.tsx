@@ -13,10 +13,26 @@ export type ArchiveState = {
 
 type Props = { state: ArchiveState, bound: boolean, refresh: () => Promise<unknown> }
 
+async function inspectArchive(file: File) {
+  const invalid = 'Нужен result.json одного канала в формате JSON.'
+  let data
+  try {
+    data = JSON.parse(await file.text())
+  } catch {
+    throw new Error(invalid)
+  }
+  if (!data || typeof data !== 'object') throw new Error(invalid)
+  if ('chats' in data || 'personal_information' in data) {
+    throw new Error('В этом файле история всего аккаунта. Выгрузите историю одного канала.')
+  }
+  if (!['private_channel', 'public_channel'].includes(data.type) || !Array.isArray(data.messages)
+    || typeof data.name !== 'string' || !data.name.trim()) throw new Error(invalid)
+  return { name: data.name, file }
+}
+
 export function Archive({ state, bound, refresh }: Props) {
-  const inspect = useMutation({
-    mutationFn: (file: File) => api<{ name: string }>('/archive/inspect', 'POST', file),
-  })
+  const inspect = useMutation({ mutationFn: inspectArchive })
+  const selected = inspect.data
   const upload = useMutation({
     mutationFn: (file: File) => api('/archive', 'POST', file),
     onSuccess: async () => {
@@ -51,12 +67,12 @@ export function Archive({ state, bound, refresh }: Props) {
         <li>Откройте папку с выгрузкой и загрузите сюда только result.json. История всего аккаунта не нужна.</li>
       </ol>
     </details>
-    {state.importing ? null : inspect.data && inspect.variables ? <>
-      <strong>Канал «{inspect.data.name}»</strong>
+    {state.importing ? null : selected ? <>
+      <strong>Канал «{selected.name}»</strong>
       {!bound && <p>Если в файле есть публикации, этот канал закрепится за вами.
         Сменить его можно только после удаления всех данных через /reset.</p>}
       <header>
-        <Button disabled={upload.isPending} onClick={() => upload.mutate(inspect.variables!)}>
+        <Button disabled={upload.isPending} onClick={() => upload.mutate(selected.file)}>
           {bound ? 'Обновить архив' : 'Загрузить'}
         </Button>
         <button disabled={upload.isPending} onClick={() => { inspect.reset(); upload.reset() }}>Отмена</button>
@@ -70,7 +86,7 @@ export function Archive({ state, bound, refresh }: Props) {
         event.target.value = ''
       }} />
     </label>}
-    {inspect.isPending && <p>Проверяем файл…</p>}
+    {inspect.isPending && <p role="status">Проверяем файл…</p>}
     {error && <p role="alert">{typeof error === 'string' ? error : error.message}</p>}
     {(state.count > 0 || state.importing) && <div>
       <button className="danger" disabled={clear.isPending || upload.isPending} onClick={() => {

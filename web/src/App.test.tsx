@@ -175,6 +175,15 @@ it.each([
   expect(screen.getByText(connected ? /правки бот сохраняет/ : /Одной загрузки файла недостаточно/)).toBeTruthy()
 })
 
+it('при утрате прав подключённого канала предлагает восстановить права', async () => {
+  server.mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ name: 'Базы данных', connected: true, can_publish: false }))
+  render(<App />)
+  fireEvent.click(screen.getByText('Мой канал'))
+  await screen.findByText(/Восстановите/)
+  expect(screen.queryByText(/Подключить канал|сохраняет автоматически/)).toBeNull()
+})
+
 it('даёт отменить публикацию по номеру выпуска', async () => {
   const scheduled = { ...example, scheduled_at: '2027-01-03T18:00', timezone: 'UTC', release_id: 12 }
   server.mockResolvedValueOnce(Response.json([]))
@@ -229,42 +238,76 @@ it('в календаре использует время бота, учитыв
   expect(server).toHaveBeenCalledTimes(2)
 })
 
-it('показывает название канала и позволяет отменить импорт, при ошибке открывает инструкцию', async () => {
+const channelExport = { type: 'public_channel', name: 'Мои публикации', id: 123, messages: [] }
+
+async function pickArchive(data = JSON.stringify(channelExport)) {
+  // У File в jsdom нет метода text().
+  const file = Object.assign(new File([data], 'result.json'), { text: async () => data })
+  fireEvent.change(await screen.findByLabelText('Выберите result.json'), { target: { files: [file] } })
+  return file
+}
+
+it('показывает название и позволяет отменить импорт без отправки файла', async () => {
   server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ name: null }))
-    .mockResolvedValueOnce(Response.json({ name: 'Мои публикации' }))
-    .mockResolvedValueOnce(Response.json({ detail: 'В этом файле история всего аккаунта.' }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json({ detail: 'Уже привязан другой канал.' }, { status: 422 }))
   render(<App />)
   fireEvent.click(screen.getByText('Мой канал'))
-  const file = new File(['{}'], 'result.json')
-  const pick = async () => fireEvent.change(await screen.findByLabelText('Выберите result.json'), { target: { files: [file] } })
-  await pick()
+  await pickArchive()
   await screen.findByText('Канал «Мои публикации»')
   expect(screen.getByText(/канал закрепится/)).toBeTruthy()
   fireEvent.click(screen.getByText('Отмена'))
+  expect(server).toHaveBeenCalledTimes(2)
+  const file = await pickArchive()
+  fireEvent.click(await screen.findByText('Загрузить'))
+  await screen.findByText('Уже привязан другой канал.')
   expect(server).toHaveBeenCalledTimes(3)
-  await pick()
-  await screen.findByText('В этом файле история всего аккаунта.')
-  expect(screen.getByText('Где взять result.json?').closest('details')?.open).toBe(true)
   expect(server.mock.calls[2][1].body).toBe(file)
+  expect(server.mock.calls[2][0]).toBe('/api/archive')
+})
+
+it.each([
+  ['{', /Нужен result.json/],
+  [JSON.stringify({ ...channelExport, type: 'private_group' }), /Нужен result.json/],
+  [JSON.stringify({ ...channelExport, chats: {} }), /история всего аккаунта/],
+  [JSON.stringify({ personal_information: {} }), /история всего аккаунта/],
+])('отклоняет файл %s до отправки и открывает инструкцию', async (data, error) => {
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ name: null }))
+  render(<App />)
+  fireEvent.click(screen.getByText('Мой канал'))
+  await pickArchive(data)
+  await screen.findByText(error)
+  expect(screen.getByText('Где взять result.json?').closest('details')?.open).toBe(true)
+  expect(server).toHaveBeenCalledTimes(2)
+})
+
+it('во время импорта запрашивает только состояние архива', async () => {
+  server.mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ name: 'Мои публикации', importing: true, count: 1 }))
+    .mockResolvedValueOnce(Response.json({ importing: false, count: 20, saved: 20, skipped: 3 }))
+  render(<App />)
+  fireEvent.click(screen.getByText('Мой канал'))
+  await screen.findByText('Загружаем посты…')
+  await screen.findByText(/Сохранено постов · 20/, {}, { timeout: 3000 })
+  expect(screen.getByText('Мои публикации')).toBeTruthy()
+  expect(server.mock.calls.map(([url]) => url)).toEqual(['/api/posts?status=draft', '/api/channel', '/api/archive'])
 })
 
 it('показывает итог импорта и удаляет архив после подтверждения', async () => {
   const channel = { name: 'Базы данных', count: 0, saved: null }
   server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(channel))
-    .mockResolvedValueOnce(Response.json(channel)).mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}))
     .mockResolvedValueOnce(Response.json({ ...channel, count: 20, saved: 20, skipped: 3 }))
     .mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json(channel))
   vi.stubGlobal('confirm', vi.fn(() => true))
   render(<App />)
   fireEvent.click(screen.getByText('Мой канал'))
-  const file = new File(['{}'], 'result.json')
-  fireEvent.change(await screen.findByLabelText('Выберите result.json'), { target: { files: [file] } })
+  const file = await pickArchive()
   fireEvent.click(await screen.findByText('Обновить архив'))
   await screen.findByText(/Сохранено постов · 20/)
-  expect(server.mock.calls[3][1].body).toBe(file)
+  expect(server.mock.calls[2][1].body).toBe(file)
   fireEvent.click(screen.getByText('Удалить архив'))
   await screen.findByText('Постов в архиве · 0')
-  expect(server.mock.calls[5][1].method).toBe('DELETE')
+  expect(server.mock.calls[4][1].method).toBe('DELETE')
 })
 
 it('вставляет график по ID, перемещает его и убирает из поста', async () => {
