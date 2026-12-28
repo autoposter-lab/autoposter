@@ -216,6 +216,7 @@ async def test_archive_check(web, db, monkeypatch):
         await run(c, "UPDATE users SET channel=-1000000000321,name='Заметки' WHERE id=1")
     assert "Заметки" in (await client.post(url, json=data)).json()["detail"]
     monkeypatch.setattr(settings, "export_limit", 5)
+    assert (await client.get("/api/channel")).json()["export_limit"] == 5
     assert (await client.post("/api/archive", json=data)).status_code == 413
 
 

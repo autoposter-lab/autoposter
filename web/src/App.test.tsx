@@ -322,10 +322,20 @@ const channelExport = { type: 'public_channel', name: 'Мои публикаци
 
 async function pickArchive(data = JSON.stringify(channelExport)) {
   // У File в jsdom нет метода text().
-  const file = Object.assign(new File([data], 'result.json'), { text: async () => data })
+  const file = Object.assign(new File([data], 'result.json'), { text: vi.fn(async () => data) })
   fireEvent.change(await screen.findByLabelText('Выберите result.json'), { target: { files: [file] } })
   return file
 }
+
+it('проверяет размер архива до чтения файла в память', async () => {
+  server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ export_limit: 5 }))
+  render(<App />)
+  fireEvent.click(screen.getByText('Мой канал'))
+  const file = await pickArchive()
+  await screen.findByText(/Файл слишком большой/)
+  expect(file.text).not.toHaveBeenCalled()
+  expect(server).toHaveBeenCalledTimes(2)
+})
 
 it('показывает название и позволяет отменить импорт без отправки файла', async () => {
   server.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({ name: null }))

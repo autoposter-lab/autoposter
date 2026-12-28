@@ -5,6 +5,7 @@ import { api } from './api'
 
 export type ArchiveState = {
   count: number
+  export_limit: number
   importing: boolean
   saved: number | null
   skipped: number
@@ -13,7 +14,8 @@ export type ArchiveState = {
 
 type Props = { state: ArchiveState, bound: boolean, refresh: () => Promise<unknown> }
 
-async function inspectArchive(file: File) {
+async function inspectArchive(file: File, limit: number) {
+  if (file.size > limit) throw new Error('Файл слишком большой. Выгрузите историю за более короткий период.')
   const invalid = 'Нужен result.json одного канала в формате JSON.'
   let data
   try {
@@ -31,7 +33,7 @@ async function inspectArchive(file: File) {
 }
 
 export function Archive({ state, bound, refresh }: Props) {
-  const inspect = useMutation({ mutationFn: inspectArchive })
+  const inspect = useMutation({ mutationFn: (file: File) => inspectArchive(file, state.export_limit) })
   const selected = inspect.data
   const upload = useMutation({
     mutationFn: (file: File) => api('/archive', 'POST', file),

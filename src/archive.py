@@ -88,6 +88,7 @@ async def status(c, owner):
     )
     return {
         "count": result["count"],
+        "export_limit": settings.export_limit,
         "importing": False,
         "saved": None,
         "skipped": 0,
