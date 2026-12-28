@@ -85,6 +85,7 @@ page в blocks без изменений. Если автор просит бе�
 Вызывай posts для архива канала. Переписка этой темы уже в контексте. Укажи даты, фрагменты и ссылки на оригиналы.
 Пустая выдача не доказывает, что автор никогда не обсуждал тему. Предложи уточнить запрос.
 Для поста без текста укажи наличие вложения без догадок о его содержимом.
+Используй последний список материалов (documents, images, links) в этой теме.
 В documents есть только список файлов. Для работы по документу открой его через
 read_file по id. Если нужна следующая часть, используй page и offset из ответа.
 Не делай выводов по непрочитанным страницам. Для анализа графика вызови image
@@ -198,6 +199,18 @@ async def generate(
             files = await materials()
             documents = [f for f in files if not f["mime"].startswith("image/")]
             images = {f["id"]: f for f in files if f["mime"].startswith("image/")}
+            catalog = {
+                "documents": documents,
+                "images": list(images.values()),
+                "links": list(dict.fromkeys(urls)),
+            }
+            current = blocks(document)
+            full_task = {**catalog, **current, "task": prompt}
+            task = {
+                **(catalog if catalog != history.materials else {}),
+                **(current if history.document_changed else {}),
+                "task": prompt,
+            }
             sources = set(urls)
             allowed = list(dict.fromkeys([*urls, *history.sources]))
             found_urls: list[str] = []
@@ -214,7 +227,7 @@ async def generate(
                     Caching(),
                     CompactionThreshold(tokens=compact_tokens),
                     ClearToolResults(min_clear_fraction=0.2),
-                    PostCompaction(document=document),
+                    PostCompaction(full_task=full_task, task=task),
                 ],
                 output_type=[
                     ToolOutput(Message, name="message"),
@@ -325,13 +338,6 @@ async def generate(
                         )
                 return output
 
-            task = {
-                "documents": documents,
-                "images": list(images.values()),
-                "links": urls,
-                **(blocks(document) if history.document_changed else {}),
-                "task": prompt,
-            }
             request = json.dumps(task, ensure_ascii=False)
             result = await agent.run(
                 request,
@@ -364,9 +370,10 @@ async def generate(
     for record in reversed(result.compactions):
         if record.handler == "native":
             history.messages = [ModelResponse(parts=[record.part])]
-            request = json.dumps({**task, **blocks(document)}, ensure_ascii=False)
+            request = json.dumps(full_task, ensure_ascii=False)
             break
     history.sources = list(dict.fromkeys(history.sources + found_urls))
+    history.materials = catalog
     history.document_changed = False
     if isinstance(output, Message):
         history.append(request, output.text)

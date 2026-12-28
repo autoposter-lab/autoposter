@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 
 import httpx2
@@ -60,8 +61,52 @@ async def test_history_preserves_prefix_and_omits_file_contents(api):
     assert prefix == requests[-1]["input"][: len(prefix)]
     content = str(requests[-1]["input"])
     assert "private material" not in content
+    assert content.count("a.txt") == 1
     assert content.count("Первая версия") == 1 and "Замечание" in content
     load.assert_awaited_once_with(7)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+async def test_materials_sent_on_change_and_restored_after_compaction(api, changed):
+    generate, replies, requests, _ = api
+    history = History()
+    files = [{"id": 7, "name": "a.txt", "mime": "text/plain"}]
+    urls = ["https://example.org/article"]
+    doc = paragraph("Текст поста")
+
+    async def turn(text, compact_now=False):
+        nonlocal history
+        if compact_now:
+            replies.append(compact())
+        replies.append(response(tool("message", text="Да")))
+        await generate(
+            text,
+            history=history,
+            materials=AsyncMock(return_value=list(files)),
+            urls=urls,
+            document=doc,
+            model="gpt-6-luna",
+            compact_tokens=1 if compact_now else 200_000,
+        )
+        history = History.load(history.dump(), False)
+        return requests[-1]["input"]
+
+    await turn("Материалы получены?")
+    repeated = await turn("Продолжим?")
+    assert str(repeated).count("a.txt") == str(repeated).count(urls[0]) == 1
+    assert json.loads(repeated[-1]["content"]) == {"task": "Продолжим?"}
+    files.append({"id": 9, "name": "b.png", "mime": "image/png"})
+    added = await turn("Видишь картинку?")
+    task = json.loads(added[-1]["content"])
+    assert task["images"] == files[1:] and task["documents"] == files[:1]
+    if changed:
+        urls.append("https://example.org/новая")
+        history.document_changed = True
+    for data in [await turn("Сожми", compact_now=True), await turn("Следующее задание")]:
+        after = str(data)
+        assert "encrypted-summary" in after
+        for value in ["a.txt", "b.png", "Текст поста", *urls]:
+            assert after.count(value) == 1
 
 
 async def test_compaction_replays_summary_and_preserves_exact_draft(api):
@@ -90,6 +135,34 @@ async def test_compaction_replays_summary_and_preserves_exact_draft(api):
         assert "Старое задание" not in data
         assert "Новое задание" in data and "Точный текст поста" in data
         assert req["store"] is False
+
+
+async def test_compaction_during_tool_call_restores_task_and_materials(api):
+    generate, replies, requests, calls = api
+    data = response(tool("read_file", file_id=7)).json()
+    data["usage"]["input_tokens"] = 100_000
+    replies.extend(
+        [
+            httpx2.Response(200, json=data),
+            compact(),
+            response(tool("message", text="Готово")),
+        ]
+    )
+    await generate(
+        "Сравни с отчётом",
+        history=[("Предыдущий вопрос", "Ответ")],
+        materials=AsyncMock(return_value=[{"id": 7, "name": "a.txt", "mime": "text/plain"}]),
+        urls=["https://example.org/article"],
+        document=paragraph("Итоги"),
+        preview=None,
+        compact_tokens=95_000,
+        model="gpt-6-luna",
+    )
+    assert [kind for _, kind, _ in calls] == ["text", "compact", "text"]
+    content = str(requests[-1]["input"])
+    for text in ["Сравни с отчётом", "Итоги", "https://example.org/article", "encrypted-summary"]:
+        assert content.count(text) == 1
+    assert "abc" in content
 
 
 @pytest.mark.parametrize("streaming", [False, True])
