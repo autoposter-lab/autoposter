@@ -9,3 +9,9 @@
 !src/**
 **/__pycache__
 **/*.pyc
+!web/
+!web/package*.json
+!web/tsconfig.json
+!web/index.html
+!web/src/
+!web/src/**

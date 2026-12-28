@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Проверка возврата в тему</title>
+  <script src="https://telegram.org/js/telegram-web-app.js?65"></script>
+</head>
+<body>
+  <p id="status">Откройте страницу кнопкой из темы тестового бота.</p>
+  <button id="back" disabled>Вернуться в тему</button>
+  <script>
+    const app = window.Telegram?.WebApp;
+    const params = new URLSearchParams(location.search);
+    const bot = params.get("bot") ?? "";
+    const topic = params.get("topic") ?? "";
+    if (app && app.initData && /^[a-z0-9_]+$/i.test(bot) && /^[1-9]\d*$/.test(topic)) {
+      document.querySelector("#status").textContent =
+        `Тема №${topic}, ${app.platform}, WebApp API ${app.version}`;
+      const button = document.querySelector("#back");
+      button.disabled = false;
+      button.onclick = () => {
+        app.openTelegramLink(`https://t.me/${bot}/${topic}`);
+        app.close();
+      };
+      app.ready();
+    }
+  </script>
+</body>
+</html>

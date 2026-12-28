@@ -1,19 +1,63 @@
+name: autoposter-mvp
 services:
-  postgres:
-    image: postgres:18
+  storage:
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    command: server /data
     environment:
-      POSTGRES_DB: autoposter
-      POSTGRES_USER: autoposter
-      POSTGRES_PASSWORD: local-dev-password
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      MINIO_ROOT_USER: ${AP_S3_USER}
+      MINIO_ROOT_PASSWORD: ${AP_S3_SECRET}
+    volumes: ["objects:/data"]
+  init:
+    image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z
+    depends_on: [storage]
+    environment:
+      STORAGE_USER: ${AP_S3_USER}
+      STORAGE_PASSWORD: ${AP_S3_SECRET}
+      BUCKET: ${AP_BUCKET}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        until mc alias set local http://storage:9000 "$$STORAGE_USER" "$$STORAGE_PASSWORD"; do sleep 2; done
+        mc mb --ignore-existing "local/$$BUCKET"
+        mc anonymous set none "local/$$BUCKET"
+  db:
+    image: pgvector/pgvector:0.8.1-pg17
+    environment:
+      POSTGRES_DB: mvp
+      POSTGRES_PASSWORD: local
     volumes:
-      - postgres-data:/var/lib/postgresql
+      - data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "autoposter", "-d", "autoposter"]
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "mvp"]
       interval: 2s
       timeout: 3s
+      retries: 30
+  web:
+    build: .
+    env_file: .env.mvp
+    environment:
+      AP_DATABASE_URL: postgresql+psycopg://postgres:local@db/mvp
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    command: sh -c 'alembic upgrade head && exec uvicorn src.main:app --host 0.0.0.0 --no-access-log'
+    ports: ["127.0.0.1:8088:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
       retries: 20
-
+  worker:
+    image: autoposter-mvp-web
+    command: python -m src.worker
+    env_file: .env.mvp
+    environment:
+      AP_DATABASE_URL: postgresql+psycopg://postgres:local@db/mvp
+    depends_on:
+      web:
+        condition: service_healthy
 volumes:
-  postgres-data:
+  data:
+  objects:
