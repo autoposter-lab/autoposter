@@ -173,6 +173,64 @@ async def test_saved_context_survives_restart_edit_and_failure(db, api, monkeypa
         )
 
 
+async def test_notification_timeout_keeps_completed_draft_and_card(db, api, monkeypatch):
+    _, replies, requests, _ = api
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "api_key", "test")
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    await receive(bot, event(1, "Напиши пост и объясни выбор", 7))
+    async with db.connect() as c:
+        job = await one(c, "SELECT id FROM jobs")
+
+    async def send(owner, text, **kwargs):
+        if text == "Пояснение":
+            raise TimeoutError
+        # Карточку можно открыть в редакторе сразу после получения.
+        async with db.connect() as c:
+            row = await one(c, "SELECT document FROM dialogs WHERE thread=7")
+            assert row.document == paragraph("Готовый текст")
+        return AsyncMock(message_id=918)
+
+    bot.send_message.side_effect = send
+    replies.append(response(tool("draft", blocks=["Готовый текст"], text="Пояснение")))
+    await process(bot, job.id)
+    await process(bot, job.id)
+    assert len(requests) == 1
+    async with db.connect() as c:
+        saved = await one(
+            c,
+            """SELECT d.card,j.state,j.answer,h.version
+            FROM dialogs d JOIN jobs j ON j.dialog=d.id JOIN dialog_contexts h ON h.dialog=d.id
+            WHERE j.id=:id""",
+            id=job.id,
+        )
+        assert saved.state == "done" and saved.version == 1 and saved.card == 918
+        assert saved.answer == "Готовый текст\nПояснение"
+
+
+async def test_failed_answer_delivery_does_not_block_manual_input(db, api, monkeypatch):
+    _, replies, _, _ = api
+    bot = AsyncMock()
+    monkeypatch.setattr(settings, "api_key", "test")
+    monkeypatch.setattr(settings, "admins", [1])
+    await receive(bot, event(1, "/start"))
+    await receive(bot, event(1, "Что умеешь?", 7))
+    async with db.connect() as c:
+        job = await one(c, "SELECT id FROM jobs")
+    bot.send_message.side_effect = TimeoutError
+    replies.append(response(tool("message", text="Помогаю с постами.")))
+    await process(bot, job.id)
+    bot.send_message.side_effect = None
+    bot.send_message.return_value.message_id = 123
+    await receive(bot, event(1, "/post Свой текст", 7))
+    async with db.connect() as c:
+        assert (await one(c, "SELECT state FROM jobs")).state == "done"
+        assert (await one(c, "SELECT document FROM dialogs WHERE thread=7")).document == paragraph(
+            "Свой текст"
+        )
+
+
 @pytest.mark.parametrize("failure", ["budget", "provider"])
 async def test_compaction_failure_does_not_replace_context(db, api, monkeypatch, failure):
     from src.usage import LIMIT

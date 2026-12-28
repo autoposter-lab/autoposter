@@ -1,4 +1,7 @@
+import logging
 from functools import partial
+
+from aiogram.exceptions import AiogramError
 
 from . import agent
 from .agent.history import History
@@ -7,6 +10,37 @@ from .config import settings
 from .db import engine, one, rows, run
 from .progress import progress
 from .usage import Meter
+
+
+async def active_dialog(c, job):
+    owner = job["owner"]
+    if not await one(
+        c, "SELECT id FROM users WHERE id=:id AND active AND started FOR UPDATE", id=owner
+    ):
+        return None
+    return await one(
+        c,
+        "SELECT * FROM dialogs WHERE id=:id AND owner=:o FOR UPDATE",
+        id=job["dialog"],
+        o=owner,
+    )
+
+
+async def notify(bot, job, text, draft_version=None):
+    # Результат уже сохранён. За это время автор мог удалить пост или лишиться доступа.
+    async with engine.begin() as c:
+        d = await active_dialog(c, job)
+        if not d or (draft_version is not None and d["version"] != draft_version):
+            return
+        try:
+            if draft_version is not None:
+                await card(c, bot, d)
+            for i in range(0, len(text), 4000):
+                await bot.send_message(
+                    d["owner"], text[i : i + 4000], message_thread_id=d["thread"] or None
+                )
+        except (AiogramError, OSError):
+            logging.getLogger(__name__).warning("Не удалось доставить ответ задания %s", job["id"])
 
 
 async def process(bot, item_id):
@@ -65,11 +99,7 @@ async def process(bot, item_id):
             cutoff=job["cutoff"],
         )
     if job["state"] == "paid":
-        await bot.send_message(
-            owner,
-            "Ответ модели не подтверждён. Повторите просьбу.",
-            message_thread_id=job["thread"] or None,
-        )
+        await notify(bot, job, "Ответ модели не подтверждён. Повторите просьбу.")
         return
     from .files import load_material, materials
     from .search import lookup
@@ -99,16 +129,7 @@ async def process(bot, item_id):
     except (RuntimeError, OSError, TimeoutError):
         error = "Не удалось обработать задание. Повторите просьбу."
     async with engine.begin() as c:
-        if not await one(
-            c, "SELECT id FROM users WHERE id=:id AND active AND started FOR UPDATE", id=owner
-        ):
-            return
-        d = await one(
-            c,
-            "SELECT * FROM dialogs WHERE id=:id AND owner=:o FOR UPDATE",
-            id=job["dialog"],
-            o=owner,
-        )
+        d = await active_dialog(c, job)
         if not d or not await one(
             c,
             """SELECT id FROM jobs WHERE id=:id AND attempt=:a
@@ -124,7 +145,6 @@ async def process(bot, item_id):
                 fresh = await save(
                     c, d, job["current_version"], result.document, job["attachment_id"]
                 )
-                await card(c, bot, fresh)
                 version = fresh["version"]
                 answer = (plain(result.document) + "\n" + result.text).strip()
             except ValueError as exc:
@@ -147,6 +167,6 @@ async def process(bot, item_id):
             answer=None if error else answer,
             id=item_id,
         )
-        text = error or (result.text if result else "")
-        for i in range(0, len(text), 4000):
-            await bot.send_message(owner, text[i : i + 4000], message_thread_id=d["thread"] or None)
+
+    text = error or (result.text if result else "")
+    await notify(bot, job, text, version if isinstance(result, agent.Draft) and not error else None)
